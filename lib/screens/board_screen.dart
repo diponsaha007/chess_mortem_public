@@ -434,6 +434,7 @@ class _BoardScreenState extends State<BoardScreen> {
         builder: (context, _) => ExplanationSheet(
           moveLabel: _moveLabel(node),
           summaryLine: session.coachLineFor(node),
+          openingName: node.openingName,
           status: session.explanationStatus(node),
           explanation: node.explanation?.detail,
           explainedBy: node.explanation?.model,
@@ -464,7 +465,8 @@ class _BoardScreenState extends State<BoardScreen> {
   }
 
   String _moveLabel(GameNode node) {
-    final verdict = node.classification?.label;
+    // Book wins over the verdict, as on the board.
+    final verdict = node.isBook ? 'Book' : node.classification?.label;
     final played = '${sideName(node.sideThatMoved)} played ${node.san}';
     return verdict == null ? played : '$played · $verdict';
   }
@@ -475,7 +477,7 @@ class _BoardScreenState extends State<BoardScreen> {
       session: session,
       configStore: widget.configStore,
       // Naming yourself turns the board to your side.
-      onPlayerNameChanged: () {
+      onPlayerNamesChanged: () {
         if (!mounted) return;
         setState(() {});
         final side = session.userSide;

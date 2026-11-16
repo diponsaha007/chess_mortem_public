@@ -531,6 +531,16 @@ void main() {
       );
     });
 
+    test('a fianchetto pins nothing: b3 would lose a1, but b3 is no loss', () {
+      expect(
+        _detect(
+          'rnbqkbnr/pppppp1p/6p1/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2',
+          'Bg7',
+        ),
+        _lacks(ConceptKind.pin),
+      );
+    });
+
     test('holds when the pawn guards a piece off the line', () {
       expect(
         _detect('7R/8/8/p7/kn6/8/8/6K1 w - - 0 1', 'Ra8'),

@@ -1,3 +1,5 @@
+import '../accounts/player_account.dart';
+
 /// A model the app was measured on, with the request settings that suit it.
 /// The key editor offers these by [label]; any other model id still works,
 /// with the provider's cautious defaults.
@@ -254,7 +256,7 @@ class LlmConfig {
     this.engineDepth = 15,
     this.ranksAlternatives = true,
     this.useLatestEngine = false,
-    this.playerName,
+    this.accounts = const [],
   });
 
   final List<LlmCredential> credentials;
@@ -267,8 +269,11 @@ class LlmConfig {
   /// Off, neither verdict can be awarded.
   final bool ranksAlternatives;
 
-  /// The user's name in their PGNs. Empty and null both mean "not set".
-  final String? playerName;
+  /// The names the user plays under, the last one used first.
+  final List<PlayerAccount> accounts;
+
+  /// Every name of [accounts], matched against a PGN's players.
+  List<String> get playerNames => [for (final a in accounts) a.name];
 
   /// Run Stockfish 18 instead of the bundled 16.
   final bool useLatestEngine;
@@ -288,21 +293,21 @@ class LlmConfig {
     (credential) => credential.name == name && credential.name != except,
   );
 
-  /// Null means "unchanged", so a player name is cleared with `''`.
+  /// Null means "unchanged".
   LlmConfig copyWith({
     List<LlmCredential>? credentials,
     String? activeName,
     int? engineDepth,
     bool? ranksAlternatives,
     bool? useLatestEngine,
-    String? playerName,
+    List<PlayerAccount>? accounts,
   }) => LlmConfig(
     credentials: credentials ?? this.credentials,
     activeName: activeName ?? this.activeName,
     engineDepth: engineDepth ?? this.engineDepth,
     ranksAlternatives: ranksAlternatives ?? this.ranksAlternatives,
     useLatestEngine: useLatestEngine ?? this.useLatestEngine,
-    playerName: playerName ?? this.playerName,
+    accounts: accounts ?? this.accounts,
   );
 
   /// This config minus the key called [name]. The active name is cleared
@@ -318,7 +323,7 @@ class LlmConfig {
       engineDepth: engineDepth,
       ranksAlternatives: ranksAlternatives,
       useLatestEngine: useLatestEngine,
-      playerName: playerName,
+      accounts: accounts,
     );
   }
 }

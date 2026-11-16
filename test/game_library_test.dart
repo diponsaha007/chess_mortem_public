@@ -144,6 +144,37 @@ void main() {
       expect(again!.id, library.games.first.id);
     });
 
+    test('the same game worded differently is one entry', () async {
+      final library = GameLibrary(store: FakeLibraryStore(const []));
+      await library.load();
+      final first = await library.add(_pgn);
+
+      // How a site's own share of the game reads: other tags, clocks,
+      // another layout, the names in another case.
+      final again = await library.add('''
+[Event "Live Chess"]
+[Date "2026.11.12"]
+[White "alice"]
+[Black "BOB"]
+[Result "1-0"]
+[TimeControl "300"]
+
+1. e4 {[%clk 0:04:59]} 1... e5 {[%clk 0:04:58]}
+2. Nf3 Nc6 3. Bb5 1-0
+''');
+      expect(library.games, hasLength(1));
+      expect(again!.id, first!.id);
+
+      await library.add(_pgn.replaceFirst('3. Bb5', '3. Bc4'));
+      expect(library.games, hasLength(2), reason: 'other moves, other game');
+    });
+
+    test('an entry saved without a fingerprint gets one on load', () {
+      final saved = SavedGame.fromPgn(_pgn)!;
+      final json = saved.toJson()..remove('fingerprint');
+      expect(SavedGame.fromJson(json)!.fingerprint, saved.fingerprint);
+    });
+
     test('opening a game moves it to the top', () async {
       final library = GameLibrary(store: FakeLibraryStore(const []));
       await library.load();

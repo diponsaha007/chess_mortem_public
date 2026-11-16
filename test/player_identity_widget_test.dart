@@ -1,3 +1,4 @@
+import 'package:chess_mortem/accounts/player_account.dart';
 import 'package:chess_mortem/analysis/analysis_session.dart';
 import 'package:chess_mortem/llm/llm_config.dart';
 import 'package:chess_mortem/llm/llm_config_store.dart';
@@ -30,7 +31,10 @@ const _drawPgn = '''
 ''';
 
 Future<AnalysisSession> _session(String pgn, {String? playerName}) async {
-  final session = AnalysisSession(engine: FakeEngine(), playerName: playerName);
+  final session = AnalysisSession(
+    engine: FakeEngine(),
+    playerNames: [?playerName],
+  );
   await session.loadPgn(pgn);
   return session;
 }
@@ -186,49 +190,136 @@ void main() {
     });
   });
 
-  group('setting your name', () {
-    testWidgets('saves it and reports it to the session', (tester) async {
+  group('your accounts', () {
+    Future<void> openAddDialog(WidgetTester tester) async {
+      final add = find.byKey(addAccountKey);
+      await tester.scrollUntilVisible(add, 100);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('adding one saves it and reports it to the session', (
+      tester,
+    ) async {
       final store = LlmConfigStore(FakeSecureStorage());
-      String? reported;
+      List<String>? reported;
 
       await tester.pumpWidget(
         MaterialApp(
           home: SettingsScreen(
             configStore: store,
-            onPlayerNameChanged: (name) => reported = name,
+            onPlayerNamesChanged: (names) => reported = names,
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      final tile = find.byKey(playerNameTileKey);
-      await tester.scrollUntilVisible(tile, 100);
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
-
+      await openAddDialog(tester);
       await tester.enterText(
-        find.byKey(playerNameFieldKey),
+        find.byKey(accountNameFieldKey),
         'Queen_Walker_Test',
       );
-      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Add'));
       await tester.pumpAndSettle();
 
-      expect(reported, 'Queen_Walker_Test');
-      expect((await store.load()).playerName, 'Queen_Walker_Test');
+      expect(reported, ['Queen_Walker_Test']);
+      final saved = (await store.load()).accounts.single;
+      expect(saved.site, GameSite.lichess);
+      expect(saved.name, 'Queen_Walker_Test');
+      expect(find.text('Queen_Walker_Test'), findsOne);
+    });
+
+    testWidgets('a site with an account is not offered again', (tester) async {
+      final store = LlmConfigStore(FakeSecureStorage());
+      await store.save(
+        LlmConfig(
+          accounts: const [
+            PlayerAccount(GameSite.lichess, 'Queen_Walker_Test'),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(home: SettingsScreen(configStore: store)),
+      );
+      await tester.pumpAndSettle();
+      await openAddDialog(tester);
+
+      final lichess = tester
+          .widget<SegmentedButton<GameSite>>(
+            find.byType(SegmentedButton<GameSite>),
+          )
+          .segments
+          .firstWhere((s) => s.value == GameSite.lichess);
+      expect(lichess.enabled, isFalse);
+      expect(
+        tester
+            .widget<SegmentedButton<GameSite>>(
+              find.byType(SegmentedButton<GameSite>),
+            )
+            .selected,
+        {GameSite.chessCom},
+      );
+    });
+
+    testWidgets('with every site taken there is no Add', (tester) async {
+      final store = LlmConfigStore(FakeSecureStorage());
+      await store.save(
+        LlmConfig(
+          accounts: [
+            for (final site in GameSite.values) PlayerAccount(site, 'Player_1'),
+          ],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(home: SettingsScreen(configStore: store)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(addAccountKey), findsNothing);
+    });
+
+    testWidgets('a username with spaces is refused; Other takes it', (
+      tester,
+    ) async {
+      final store = LlmConfigStore(FakeSecureStorage());
+      await tester.pumpWidget(
+        MaterialApp(home: SettingsScreen(configStore: store)),
+      );
+      await tester.pumpAndSettle();
+
+      await openAddDialog(tester);
+      await tester.enterText(find.byKey(accountNameFieldKey), 'Walker, Q.');
+      await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+      await tester.pumpAndSettle();
+      expect(find.text('Letters, digits, _ and - only.'), findsOne);
+
+      await tester.tap(find.text('Other'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+      await tester.pumpAndSettle();
+
+      final saved = (await store.load()).accounts.single;
+      expect(saved.site, GameSite.other);
+      expect(saved.name, 'Walker, Q.');
     });
 
     testWidgets('other settings do not report a name change', (tester) async {
       // The board turns to the user's side on a name change, so a report on
       // every save would undo a hand flip whenever any setting moved.
       final store = LlmConfigStore(FakeSecureStorage());
-      await store.save(LlmConfig(playerName: 'Queen_Walker_Test'));
+      await store.save(
+        LlmConfig(
+          accounts: const [
+            PlayerAccount(GameSite.lichess, 'Queen_Walker_Test'),
+          ],
+        ),
+      );
       var reports = 0;
 
       await tester.pumpWidget(
         MaterialApp(
           home: SettingsScreen(
             configStore: store,
-            onPlayerNameChanged: (_) => reports++,
+            onPlayerNamesChanged: (_) => reports++,
           ),
         ),
       );
@@ -243,52 +334,47 @@ void main() {
       expect(reports, 0);
     });
 
-    testWidgets('cancelling leaves the saved name alone', (tester) async {
+    testWidgets('cancelling adds nothing', (tester) async {
       final store = LlmConfigStore(FakeSecureStorage());
-      await store.save(LlmConfig(playerName: 'Queen_Walker_Test'));
-
       await tester.pumpWidget(
         MaterialApp(home: SettingsScreen(configStore: store)),
       );
       await tester.pumpAndSettle();
 
-      final tile = find.byKey(playerNameTileKey);
-      await tester.scrollUntilVisible(tile, 100);
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.byKey(playerNameFieldKey), 'typo');
+      await openAddDialog(tester);
+      await tester.enterText(find.byKey(accountNameFieldKey), 'typo');
       await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
       await tester.pumpAndSettle();
 
-      expect((await store.load()).playerName, 'Queen_Walker_Test');
+      expect((await store.load()).accounts, isEmpty);
     });
 
-    testWidgets('can be cleared back to nobody', (tester) async {
-      // Clearing writes '', not null — null through copyWith would mean
-      // "leave it alone" and the name could never be deleted.
+    testWidgets('removing the last one leaves nobody', (tester) async {
       final store = LlmConfigStore(FakeSecureStorage());
-      await store.save(LlmConfig(playerName: 'Queen_Walker_Test'));
+      await store.save(
+        LlmConfig(
+          accounts: const [
+            PlayerAccount(GameSite.lichess, 'Queen_Walker_Test'),
+          ],
+        ),
+      );
+      List<String>? reported;
 
       await tester.pumpWidget(
-        MaterialApp(home: SettingsScreen(configStore: store)),
+        MaterialApp(
+          home: SettingsScreen(
+            configStore: store,
+            onPlayerNamesChanged: (names) => reported = names,
+          ),
+        ),
       );
       await tester.pumpAndSettle();
 
-      final tile = find.byKey(playerNameTileKey);
-      await tester.scrollUntilVisible(tile, 100);
-      await tester.tap(tile);
+      await tester.tap(find.byTooltip('Remove Queen_Walker_Test'));
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byKey(playerNameFieldKey), '');
-      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
-      await tester.pumpAndSettle();
-
-      expect((await store.load()).playerName, isEmpty);
-
-      final session = AnalysisSession(engine: FakeEngine(), playerName: '');
-      await session.loadPgn(_pgn);
-      expect(session.userSide, isNull);
+      expect(reported, isEmpty);
+      expect((await store.load()).accounts, isEmpty);
     });
   });
 }

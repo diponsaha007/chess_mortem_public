@@ -5,6 +5,7 @@ import 'package:chess_mortem/model/game_library.dart';
 import 'package:chess_mortem/model/saved_game.dart';
 import 'package:chess_mortem/screens/board_screen.dart';
 import 'package:chess_mortem/screens/library_screen.dart';
+import 'package:chess_mortem/widgets/game_card_parts.dart';
 import 'package:chess_mortem/widgets/side_marks.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,7 +49,10 @@ Future<void> pumpLibrary(
   GameLibrary library, {
   String? playerName,
 }) async {
-  final session = AnalysisSession(engine: FakeEngine(), playerName: playerName);
+  final session = AnalysisSession(
+    engine: FakeEngine(),
+    playerNames: [?playerName],
+  );
   addTearDown(session.dispose);
   await tester.pumpWidget(
     MaterialApp(

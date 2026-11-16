@@ -86,7 +86,7 @@ void main() {
   Future<AnalysisSession> analysed() async {
     final session = AnalysisSession(
       engine: FakeEngine(evalsByFen: {..._evals}),
-      playerName: 'Bob',
+      playerNames: ['Bob'],
     );
     await session.loadPgn(_pgn);
     return session;
@@ -144,7 +144,10 @@ void main() {
   });
 
   testWidgets('the sweep walks the board without a buzz', (tester) async {
-    final session = AnalysisSession(engine: _SlowEngine(), playerName: 'Bob');
+    final session = AnalysisSession(
+      engine: _SlowEngine(),
+      playerNames: ['Bob'],
+    );
     final visited = <GameNode>{};
     session.addListener(() => visited.add(session.current));
     final loading = session.loadPgn(_pgn);

@@ -1,6 +1,6 @@
 # Chess Mortem privacy policy
 
-Last updated: 21 October 2026
+Last updated: 12 November 2026
 
 Chess Mortem is a chess analysis app. It is developed by one person and
 published as free software under the GNU General Public License, version 3 or
@@ -15,8 +15,8 @@ anything about how you use the app.
 ## What stays on your device
 
 - The games you paste or share into the app, and their analysis.
-- Your settings, including the player name you enter so the app knows which
-  side you played.
+- Your settings, including the usernames you add so the app knows which side
+  you played and can find your games.
 - API keys you add for longer explanations. These are kept in the device's
   encrypted storage.
 - The app's log, which helps you see why something failed. It is held in
@@ -35,6 +35,13 @@ that provider the chess position, the moves around it, and the engine's
 assessment, using your key. Player names are not sent. The provider handles
 that request under its own privacy policy and terms. Nothing is sent to any
 provider unless you tap the button.
+
+**Finding your games.** If you add a Lichess or Chess.com username, the app
+asks that site for your recent public games: when you search on the Find games
+screen, and each time you open the app, to list games you finished since your
+last visit. Only the username is sent, to the site you picked, and the site
+handles the request under its own privacy policy and terms. A name added as
+"Other" is never sent anywhere. Remove your usernames in Settings to stop this.
 
 **The stronger engine.** If you choose the newer engine in Settings, the app
 downloads its data files (about 80 MB) once, from the Stockfish project's

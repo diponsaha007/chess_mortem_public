@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../accounts/player_account.dart';
 import '../appearance/appearance_controller.dart';
 import '../engine/nnue_assets.dart';
 import '../engine/uci_options.dart';
@@ -22,8 +24,8 @@ const latestEngineTileKey = ValueKey('settingsLatestEngine');
 const criticalMovesSwitchKey = ValueKey('settingsCriticalMovesSwitch');
 const moveSoundsSwitchKey = ValueKey('settingsMoveSoundsSwitch');
 const licencesButtonKey = ValueKey('settingsLicences');
-const playerNameTileKey = ValueKey('settingsPlayerName');
-const playerNameFieldKey = ValueKey('settingsPlayerNameField');
+const addAccountKey = ValueKey('settingsAddAccount');
+const accountNameFieldKey = ValueKey('settingsAccountNameField');
 const sourceCodeTileKey = ValueKey('settingsSourceCode');
 const privacyPolicyTileKey = ValueKey('settingsPrivacyPolicy');
 const rateAppTileKey = ValueKey('settingsRateApp');
@@ -51,13 +53,6 @@ const shareAppText =
     '$playStoreWebUrl';
 
 // What each setting means, behind its ⓘ.
-
-const _playerNote = InfoNote(
-  title: 'Your name',
-  body:
-      'Your name as it is in your PGNs. The board opens on your side and '
-      'skips to your key moves.',
-);
 
 const _depthNote = InfoNote(
   title: 'Search depth',
@@ -100,7 +95,8 @@ class SettingsScreen extends StatefulWidget {
     required this.configStore,
     this.onEngineDepthChanged,
     this.onRanksAlternativesChanged,
-    this.onPlayerNameChanged,
+    this.onPlayerNamesChanged,
+    this.addAccountOnOpen = false,
     this.nnueAssets,
     this.runningEngineName,
     this.launchLink = launchInBrowser,
@@ -122,8 +118,11 @@ class SettingsScreen extends StatefulWidget {
   /// Called on every save, with the saved Brilliant & Great switch.
   final ValueChanged<bool>? onRanksAlternativesChanged;
 
-  /// Called when a save changes the player name, with the new name.
-  final ValueChanged<String?>? onPlayerNameChanged;
+  /// Called when a save changes the player names, with the new names.
+  final ValueChanged<List<String>>? onPlayerNamesChanged;
+
+  /// Opens the Add account dialog as soon as the settings are read.
+  final bool addAccountOnOpen;
 
   /// Injectable for tests.
   final LinkLauncher launchLink;
@@ -163,6 +162,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _config = config;
           _loaded = true;
         });
+        if (widget.addAccountOnOpen && _freeSites.isNotEmpty) {
+          unawaited(_addAccount());
+        }
       },
       onError: (Object e) {
         AppLog.instance.error('settings', 'could not read settings: $e');
@@ -191,7 +193,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Every edit is its own save.
   void _apply(LlmConfig next) {
-    final nameChanged = next.playerName != _config.playerName;
+    final nameChanged = !_sameNames(next.playerNames, _config.playerNames);
     setState(() => _config = next);
     _save(nameChanged: nameChanged);
   }
@@ -207,18 +209,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     widget.onEngineDepthChanged?.call(config.engineDepth);
     widget.onRanksAlternativesChanged?.call(config.ranksAlternatives);
-    if (nameChanged) widget.onPlayerNameChanged?.call(config.playerName);
+    if (nameChanged) widget.onPlayerNamesChanged?.call(config.playerNames);
   }
 
-  /// Cancel leaves the name alone; an empty box clears it (as `''`).
-  Future<void> _editPlayerName() async {
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => _PlayerNameDialog(initial: _config.playerName),
-    );
-    if (name == null) return; // cancelled
-    _apply(_config.copyWith(playerName: name.trim()));
+  static bool _sameNames(List<String> a, List<String> b) {
+    Set<String> fold(List<String> names) => {
+      for (final name in names) name.trim().toLowerCase(),
+    };
+    return setEquals(fold(a), fold(b));
   }
+
+  /// Sites with no account yet: one account per site.
+  List<GameSite> get _freeSites => [
+    for (final site in GameSite.values)
+      if (accountOn(_config.accounts, site) == null) site,
+  ];
+
+  Future<void> _addAccount() async {
+    final account = await showDialog<PlayerAccount>(
+      context: context,
+      builder: (context) => _AccountDialog(freeSites: _freeSites),
+    );
+    if (account == null) return; // cancelled
+    _apply(_config.copyWith(accounts: withAccount(_config.accounts, account)));
+  }
+
+  void _removeAccount(PlayerAccount account) => _apply(
+    _config.copyWith(
+      accounts: [
+        for (final a in _config.accounts)
+          if (a != account) a,
+      ],
+    ),
+  );
 
   /// Picking the newer engine downloads its nets first and selects it only
   /// on success.
@@ -353,6 +376,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                     ],
                   ),
+                _Section(
+                  title: 'Your accounts',
+                  children: _accountRows(context),
+                ),
                 _Section(title: 'Analysis', children: _analysisRows(context)),
                 _Section(
                   title: 'Engine',
@@ -370,25 +397,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  List<Widget> _accountRows(BuildContext context) {
+    final theme = Theme.of(context);
+    return [
+      for (final account in _config.accounts)
+        ListTile(
+          leading: CircleAvatar(
+            backgroundColor: theme.colorScheme.surfaceContainerHighest,
+            foregroundColor: theme.colorScheme.onSurface,
+            child: account.site.canLookUp
+                ? Text(account.site.label.characters.first)
+                : const Icon(Icons.person_outline),
+          ),
+          title: Text(
+            account.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(account.site.label),
+          trailing: IconButton(
+            tooltip: 'Remove ${account.name}',
+            icon: const Icon(Icons.close),
+            onPressed: () => _removeAccount(account),
+          ),
+        ),
+      if (_freeSites.isNotEmpty)
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: TextButton.icon(
+              key: addAccountKey,
+              onPressed: _addAccount,
+              icon: const Icon(Icons.add),
+              label: const Text('Add account'),
+            ),
+          ),
+        ),
+    ];
+  }
+
   List<Widget> _analysisRows(BuildContext context) {
     final theme = Theme.of(context);
     return [
-      ListTile(
-        key: playerNameTileKey,
-        title: const _RowTitle('Your name', _playerNote),
-        subtitle: Text(
-          _config.playerName?.isNotEmpty == true
-              ? _config.playerName!
-              : 'Not set',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.outline,
-          ),
-        ),
-        trailing: const Icon(Icons.edit_outlined),
-        onTap: _editPlayerName,
-      ),
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: Column(
@@ -985,19 +1036,22 @@ class _KeyEditorDialogState extends State<_KeyEditorDialog> {
   }
 }
 
-/// Asks for the user's name. Stateful so the dialog owns its controller,
+/// Asks for a site and a name. Stateful so the dialog owns its controller,
 /// disposed only once the dialog has animated out.
-class _PlayerNameDialog extends StatefulWidget {
-  const _PlayerNameDialog({this.initial});
+/// Offers only [freeSites]: a site that has an account is shown but off.
+class _AccountDialog extends StatefulWidget {
+  const _AccountDialog({required this.freeSites});
 
-  final String? initial;
+  final List<GameSite> freeSites;
 
   @override
-  State<_PlayerNameDialog> createState() => _PlayerNameDialogState();
+  State<_AccountDialog> createState() => _AccountDialogState();
 }
 
-class _PlayerNameDialogState extends State<_PlayerNameDialog> {
-  late final _controller = TextEditingController(text: widget.initial ?? '');
+class _AccountDialogState extends State<_AccountDialog> {
+  final _controller = TextEditingController();
+  late GameSite _site = widget.freeSites.first;
+  String? _error;
 
   @override
   void dispose() {
@@ -1005,29 +1059,67 @@ class _PlayerNameDialogState extends State<_PlayerNameDialog> {
     super.dispose();
   }
 
-  /// Pops the raw text; `''` clears the name, only Cancel pops null.
-  void _submit() => Navigator.pop(context, _controller.text);
+  void _submit() {
+    final name = _controller.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = 'Enter a name.');
+      return;
+    }
+    if (_site.canLookUp && !isValidUsername(name)) {
+      setState(() => _error = 'Letters, digits, _ and - only.');
+      return;
+    }
+    Navigator.pop(context, PlayerAccount(_site, name));
+  }
 
   @override
   Widget build(BuildContext context) {
+    final other = !_site.canLookUp;
     return AlertDialog(
-      title: const Text('Your name'),
-      content: TextField(
-        key: playerNameFieldKey,
-        controller: _controller,
-        autofocus: true,
-        decoration: const InputDecoration(
-          labelText: 'Name in the PGN',
-          hintText: 'e.g. your username on the site you play',
-        ),
-        onSubmitted: (_) => _submit(),
+      title: const Text('Add account'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SegmentedButton<GameSite>(
+            segments: [
+              for (final site in GameSite.values)
+                ButtonSegment(
+                  value: site,
+                  label: Text(site.label),
+                  enabled: widget.freeSites.contains(site),
+                ),
+            ],
+            selected: {_site},
+            showSelectedIcon: false,
+            onSelectionChanged: (picked) => setState(() {
+              _site = picked.single;
+              _error = null;
+            }),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            key: accountNameFieldKey,
+            controller: _controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: other ? 'Name in your PGNs' : 'Username',
+              helperText: other
+                  ? 'For games you paste. Only used to find your side.'
+                  : null,
+              helperMaxLines: 2,
+              errorText: _error,
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        FilledButton(onPressed: _submit, child: const Text('Save')),
+        FilledButton(onPressed: _submit, child: const Text('Add')),
       ],
     );
   }

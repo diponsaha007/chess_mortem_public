@@ -79,17 +79,23 @@ class GameLibrary extends ChangeNotifier {
   /// Saves [pgn] and returns its entry, or null when it does not parse. The
   /// same PGN twice is one entry moved to the top.
   Future<SavedGame?> add(String pgn) async {
-    final text = pgn.trim();
-    for (final game in _games) {
-      if (game.pgn == text) {
-        await touch(game);
-        return game;
-      }
-    }
-    final game = SavedGame.fromPgn(text);
+    final game = SavedGame.fromPgn(pgn);
     if (game == null) return null;
+    final saved = find(game.fingerprint);
+    if (saved != null) {
+      await touch(saved);
+      return saved;
+    }
     await _insert(game);
     return game;
+  }
+
+  /// The entry for the game with [fingerprint], however its PGN is worded.
+  SavedGame? find(String fingerprint) {
+    for (final game in _games) {
+      if (game.fingerprint == fingerprint) return game;
+    }
+    return null;
   }
 
   /// Marks [game] as just opened, moving it to the top.

@@ -293,7 +293,7 @@ void main() {
     // The board can be flipped to either colour and the graph follows it, so
     // "Your winning chances" over the opponent's curve would be a lie.
     final session = await loadedSession(pgn: _longPgn);
-    session.playerName = 'Alice';
+    session.playerNames = ['Alice'];
 
     await pumpSummary(tester, session);
     expect(find.text('YOUR WINNING CHANCES'), findsOne);

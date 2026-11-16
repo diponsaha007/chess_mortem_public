@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../model/coach_line.dart' show shortOpeningName;
 import '../model/game_tree.dart';
 import 'move_list.dart';
 
@@ -136,10 +137,21 @@ class CoachBar extends StatelessWidget {
 
   Widget _lineText(BuildContext context, int maxLines) {
     final classification = node.classification;
+    final opening = node.openingName;
     return Text.rich(
       TextSpan(
         children: [
-          if (classification != null && !node.isBook)
+          // In book the opening labels the line, as a verdict does out of
+          // it; a line that IS the opening's name needs no label.
+          if (opening != null && line != opening)
+            TextSpan(
+              text: '${shortOpeningName(opening)} · ',
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.bold,
+              ),
+            )
+          else if (classification != null && opening == null)
             TextSpan(
               text: '${classification.label} · ',
               style: TextStyle(

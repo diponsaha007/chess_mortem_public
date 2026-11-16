@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../accounts/player_account.dart';
 import 'llm_config.dart';
 
 /// Loads and saves [LlmConfig] in secure storage.
@@ -15,7 +16,10 @@ class LlmConfigStore {
   static const _activeKey = 'llm_active_credential';
   static const _depthKey = 'engine_depth';
   static const _alternativesKey = 'rank_alternatives';
-  static const _playerNameKey = 'player_name';
+  static const _accountsKey = 'player_accounts';
+
+  // The single name before accounts. Read when no accounts were ever saved.
+  static const _legacyPlayerNameKey = 'player_name';
 
   static const _flavorKey = 'engine_flavor';
   static const _latestFlavor = 'latest';
@@ -36,7 +40,7 @@ class LlmConfigStore {
         ? await _storage.read(key: _legacyLinesKey) != '1'
         : alternatives != 'off';
     final latest = await _storage.read(key: _flavorKey) == _latestFlavor;
-    final player = await _storage.read(key: _playerNameKey);
+    final accounts = await _readAccounts();
     final stored = await _storage.read(key: _credentialsKey);
 
     final List<LlmCredential> credentials;
@@ -55,7 +59,7 @@ class LlmConfigStore {
       engineDepth: depth,
       ranksAlternatives: ranksAlternatives,
       useLatestEngine: latest,
-      playerName: player,
+      accounts: accounts,
     );
   }
 
@@ -72,7 +76,30 @@ class LlmConfigStore {
       key: _flavorKey,
       value: config.useLatestEngine ? _latestFlavor : 'sf16',
     );
-    await _storage.write(key: _playerNameKey, value: config.playerName ?? '');
+    await _storage.write(
+      key: _accountsKey,
+      value: jsonEncode([for (final a in config.accounts) a.toJson()]),
+    );
+  }
+
+  /// A name saved before accounts becomes an "Other" account.
+  Future<List<PlayerAccount>> _readAccounts() async {
+    final stored = await _storage.read(key: _accountsKey);
+    if (stored == null) {
+      final legacy = (await _storage.read(key: _legacyPlayerNameKey))?.trim();
+      return legacy == null || legacy.isEmpty
+          ? const []
+          : [PlayerAccount(GameSite.other, legacy)];
+    }
+    try {
+      final json = jsonDecode(stored);
+      if (json is! List) return const [];
+      return onePerSite([
+        for (final entry in json) ?PlayerAccount.fromJson(entry),
+      ]);
+    } on FormatException {
+      return const [];
+    }
   }
 
   List<LlmCredential> _decode(String stored) {

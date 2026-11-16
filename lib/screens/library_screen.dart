@@ -1,24 +1,27 @@
 import 'dart:async';
 
-import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import '../accounts/find_games_screen.dart';
+import '../accounts/game_lookup.dart';
+import '../accounts/new_games.dart';
+import '../accounts/player_account.dart';
+import '../accounts/remote_game_card.dart';
 import '../analysis/analysis_session.dart';
 import '../feedback/haptics.dart';
 import '../llm/llm_config_store.dart';
 import '../model/game_library.dart';
-import '../model/game_result.dart';
 import '../model/hint_store.dart';
 import '../model/saved_game.dart';
-import '../model/sides.dart';
 import '../platform/incoming_pgn.dart';
 import '../widgets/app_bar_parts.dart';
+import '../widgets/game_card_parts.dart';
 import '../widgets/safe_bottom.dart';
-import '../widgets/side_marks.dart';
 import 'app_routes.dart';
 import 'board_screen.dart';
 
-/// The home screen: paste a PGN, or reopen a saved one.
+/// The home screen: find or paste a game, or reopen a saved one. New games
+/// of the user's accounts are listed on top.
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
     super.key,
@@ -27,6 +30,8 @@ class LibraryScreen extends StatefulWidget {
     required this.library,
     this.hints = const HintStore(),
     this.incoming,
+    this.lookup,
+    this.seenStore = const SeenStore(),
   });
 
   final AnalysisSession session;
@@ -38,6 +43,10 @@ class LibraryScreen extends StatefulWidget {
 
   /// PGNs shared into the app or opened with it; null where nothing can be.
   final IncomingPgn? incoming;
+
+  /// Injectable for tests; created (and disposed) here otherwise.
+  final GameLookup? lookup;
+  final SeenStore seenStore;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -51,20 +60,115 @@ class _LibraryScreenState extends State<LibraryScreen> {
   /// Hidden until the store has answered, so it never flashes.
   bool _nameHintDismissed = true;
 
-  bool get _showsNameHint =>
-      !_nameHintDismissed && (session.playerName?.trim().isEmpty ?? true);
+  bool get _showsNameHint => !_nameHintDismissed && session.playerNames.isEmpty;
+
+  late final GameLookup _lookup = widget.lookup ?? GameLookup();
+  late final NewGames _newGames = NewGames(
+    lookup: _lookup,
+    store: widget.seenStore,
+  );
+
+  /// The accounts the last check asked, to check again only on a change.
+  String _checked = '';
+
+  /// "More new games" lists up to [NewGames.most].
+  bool _allNewGames = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(_loadHints());
     unawaited(widget.incoming?.listen(_receive));
+    unawaited(_checkNewGames());
   }
 
   @override
   void dispose() {
     widget.incoming?.stop();
+    _newGames.dispose();
+    if (widget.lookup == null) _lookup.dispose();
     super.dispose();
+  }
+
+  /// Asks the user's accounts for games since the last visit, once per set
+  /// of accounts.
+  Future<void> _checkNewGames() async {
+    final List<PlayerAccount> accounts;
+    try {
+      accounts = (await widget.configStore.load()).accounts
+          .where((a) => a.site.canLookUp)
+          .toList();
+    } catch (_) {
+      return;
+    }
+    final keys = (accounts.map((a) => a.key).toList()..sort()).join(',');
+    if (keys == _checked || !mounted) return;
+    _checked = keys;
+    // With no account left this empties the list.
+    await _newGames.check(accounts, isSaved: _isSaved);
+  }
+
+  bool _isSaved(SavedGame game) => library.find(game.fingerprint) != null;
+
+  Future<void> _openNew(RemoteGame game) async {
+    final saved = await library.add(game.pgn);
+    if (saved != null && mounted) _open(saved);
+  }
+
+  Future<void> _addGame() async {
+    final find = await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text(
+                'Add a game',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            ListTile(
+              key: findGamesTileKey,
+              leading: const Icon(Icons.search),
+              title: const Text('Find from sites'),
+              onTap: () => Navigator.pop(context, true),
+            ),
+            ListTile(
+              key: pasteTileKey,
+              leading: const Icon(Icons.content_paste),
+              title: const Text('Paste PGN'),
+              onTap: () => Navigator.pop(context, false),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || find == null) return;
+    return find ? _find() : _paste();
+  }
+
+  /// The Find screen; the game picked there opens here.
+  Future<void> _find() async {
+    final game = await Navigator.of(context).push<SavedGame>(
+      MaterialPageRoute(
+        builder: (_) => FindGamesScreen(
+          lookup: _lookup,
+          library: library,
+          configStore: widget.configStore,
+          session: session,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() {}); // a new account may have named the user
+    unawaited(_checkNewGames());
+    if (game != null) _open(game);
   }
 
   Future<void> _loadHints() async {
@@ -96,7 +200,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   /// Loads [game] and pushes the board. `loadPgn` is NOT awaited — it awaits
   /// the whole sweep, and the board should show while the engine works.
+  /// Every way a game is opened ends here, so a new game opened from
+  /// anywhere leaves the new-games list.
   void _open(SavedGame game) {
+    unawaited(_newGames.opened(game.fingerprint));
     unawaited(library.touch(game));
     unawaited(session.loadPgn(game.pgn, gameId: game.id));
     Navigator.of(context).push(
@@ -162,14 +269,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   /// The name decides the YOU chip on every card, so the list rebuilds.
-  Future<void> _openSettings() => openSettings(
+  Future<void> _openSettings({bool addAccount = false}) => openSettings(
     context,
     session: session,
     configStore: widget.configStore,
-    onPlayerNameChanged: () {
+    addAccount: addAccount,
+    onPlayerNamesChanged: () {
       if (mounted) setState(() {});
     },
-  );
+  ).then((_) => _checkNewGames());
+
+  bool get _isEmpty => library.isEmpty && _newGames.games.isEmpty;
 
   @override
   Widget build(BuildContext context) {
@@ -179,19 +289,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
         actions: [AppMenu(onSettings: () => unawaited(_openSettings()))],
       ),
       body: ListenableBuilder(
-        listenable: library,
-        builder: (context, _) =>
-            library.isEmpty ? _empty(context) : _list(context),
+        listenable: Listenable.merge([library, _newGames]),
+        builder: (context, _) => _isEmpty ? _empty(context) : _list(context),
       ),
       // The empty state has its own button.
       floatingActionButton: ListenableBuilder(
-        listenable: library,
-        builder: (context, _) => library.isEmpty
+        listenable: Listenable.merge([library, _newGames]),
+        builder: (context, _) => _isEmpty
             ? const SizedBox.shrink()
             : FloatingActionButton.extended(
-                onPressed: _paste,
+                key: addGameKey,
+                onPressed: _addGame,
                 icon: const Icon(Icons.add),
-                label: const Text('Paste PGN'),
+                label: const Text('Add game'),
               ),
       ),
     );
@@ -217,33 +327,77 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: _NameHint(
-                    onSetName: () => unawaited(_openSettings()),
+                    onSetName: () => unawaited(_openSettings(addAccount: true)),
                     onDismiss: _dismissNameHint,
                   ),
                 ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(2, 6, 2, 0),
-                child: Text(
-                  'RECENT GAMES',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.outline,
-                    letterSpacing: 1,
-                    fontWeight: FontWeight.w700,
+              ..._newGameRows(theme),
+              if (games.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(2, 6, 2, 0),
+                  child: Text(
+                    'HISTORY',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.outline,
+                      letterSpacing: 1,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-              ),
             ],
           );
         }
         final game = games[index - 1];
         return _GameCard(
           game: game,
-          playerName: session.playerName,
+          playerNames: session.playerNames,
           onOpen: () => _open(game),
           onDelete: () => unawaited(_delete(game)),
         );
       },
     );
+  }
+
+  /// The new games, above the saved ones. Each stays until it is opened.
+  List<Widget> _newGameRows(ThemeData theme) {
+    final all = _newGames.games;
+    if (all.isEmpty) return const [];
+    final games = all
+        .take(_allNewGames ? NewGames.most : NewGames.shown)
+        .toList();
+    return [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(2, 6, 2, 10),
+        child: Text(
+          'UP NEXT',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.primary,
+            letterSpacing: 1,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+      for (final game in games)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: RemoteGameCard(
+            game: game,
+            playerNames: session.playerNames,
+            highlight: true,
+            onTap: () => unawaited(_openNew(game)),
+          ),
+        ),
+      if (!_allNewGames && games.length < all.length)
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            key: moreNewGamesKey,
+            onPressed: () => setState(() => _allNewGames = true),
+            child: const Text('More new games'),
+          ),
+        ),
+      const SizedBox(height: 8),
+    ];
   }
 
   Widget _empty(BuildContext context) {
@@ -271,8 +425,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
             Text('No games yet', style: theme.textTheme.titleMedium),
             const SizedBox(height: 6),
             Text(
-              'Paste a PGN from any site you play on. It will be saved and '
-              'analysed here.',
+              'Find your games by username, or paste a PGN from any site. '
+              'They are saved and analysed here.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.outline,
@@ -280,8 +434,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
             const SizedBox(height: 18),
             FilledButton.icon(
+              onPressed: _find,
+              icon: const Icon(Icons.search),
+              label: const Text('Find my games'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
               onPressed: _paste,
-              icon: const Icon(Icons.add),
+              icon: const Icon(Icons.content_paste),
               label: const Text('Paste PGN'),
             ),
           ],
@@ -295,8 +455,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
 }
 
 const nameHintKey = ValueKey('libraryNameHint');
+const addGameKey = ValueKey('libraryAddGame');
+const findGamesTileKey = ValueKey('libraryFindGames');
+const pasteTileKey = ValueKey('libraryPaste');
+const moreNewGamesKey = ValueKey('libraryMoreNewGames');
 
-/// The one-time nudge to set a name: what it changes, and the way there.
+/// The one-time nudge to add an account: what it changes, and the way there.
 /// Gone for good once dismissed or once a name is set.
 class _NameHint extends StatelessWidget {
   const _NameHint({required this.onSetName, required this.onDismiss});
@@ -326,7 +490,8 @@ class _NameHint extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: Text(
-                'Add your name as it is in your PGNs to review from your side.',
+                'Add your username to see your new games here and review '
+                'from your side.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSecondaryContainer,
                 ),
@@ -336,7 +501,7 @@ class _NameHint extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
                 TextButton(onPressed: onDismiss, child: const Text('Not now')),
-                TextButton(onPressed: onSetName, child: const Text('Set name')),
+                TextButton(onPressed: onSetName, child: const Text('Add')),
               ],
             ),
           ],
@@ -412,18 +577,18 @@ class _PasteDialogState extends State<_PasteDialog> {
   }
 }
 
-/// One saved game: a line per player (winner bold, loser dimmed) and the
-/// result in digits and words.
+/// One saved game: its players and result, when it was last opened, and a
+/// delete button.
 class _GameCard extends StatelessWidget {
   const _GameCard({
     required this.game,
-    required this.playerName,
+    required this.playerNames,
     required this.onOpen,
     required this.onDelete,
   });
 
   final SavedGame game;
-  final String? playerName;
+  final List<String> playerNames;
   final VoidCallback onOpen;
   final VoidCallback onDelete;
 
@@ -431,8 +596,6 @@ class _GameCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final radius = BorderRadius.circular(14);
-    final userSide = game.userSide(playerName);
-    final result = game.result;
     return Material(
       color: theme.colorScheme.surfaceContainer,
       borderRadius: radius,
@@ -444,57 +607,7 @@ class _GameCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _PlayerLine(
-                          side: Side.white,
-                          name: game.white,
-                          elo: game.whiteElo,
-                          isYou: userSide == Side.white,
-                          result: result,
-                        ),
-                        const SizedBox(height: 4),
-                        _PlayerLine(
-                          side: Side.black,
-                          name: game.black,
-                          elo: game.blackElo,
-                          isYou: userSide == Side.black,
-                          result: result,
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (result != null) ...[
-                    const SizedBox(width: 10),
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            result.label,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            _outcomeWord(result, userSide),
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: theme.colorScheme.outline,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.6,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+              GamePlayers(game: game, playerNames: playerNames),
               Row(
                 children: [
                   Expanded(
@@ -530,79 +643,4 @@ class _GameCard extends StatelessWidget {
       ),
     );
   }
-
-  /// From the user's side when known, by colour otherwise.
-  static String _outcomeWord(GameResult result, Side? userSide) {
-    if (result.isDraw) return 'DRAWN';
-    if (userSide == null) {
-      return result == GameResult.whiteWon ? 'WHITE WON' : 'BLACK WON';
-    }
-    return result.wonBy(userSide) ? 'YOU WON' : 'YOU LOST';
-  }
-}
-
-class _PlayerLine extends StatelessWidget {
-  const _PlayerLine({
-    required this.side,
-    required this.name,
-    required this.elo,
-    required this.isYou,
-    required this.result,
-  });
-
-  final Side side;
-  final String? name;
-  final String? elo;
-  final bool isYou;
-  final GameResult? result;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final won = result?.wonBy(side) ?? false;
-    final lost = result != null && !result!.isDraw && !won;
-    return Row(
-      children: [
-        SideDot(side: side),
-        const SizedBox(width: 7),
-        Flexible(
-          child: Text(
-            name ?? sideName(side),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: lost ? theme.colorScheme.outline : null,
-              fontWeight: won ? FontWeight.w600 : null,
-            ),
-          ),
-        ),
-        if (elo != null) ...[
-          const SizedBox(width: 6),
-          Text(
-            elo!,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.outline,
-            ),
-          ),
-        ],
-        if (isYou) ...[const SizedBox(width: 6), const YouChip()],
-      ],
-    );
-  }
-}
-
-/// How long ago a game was last opened, roughly.
-String libraryTimeLabel(DateTime when, {DateTime? now}) {
-  final delta = (now ?? DateTime.now()).difference(when);
-  if (delta.inMinutes < 1) return 'Just now';
-  if (delta.inMinutes < 60) return '${delta.inMinutes} min ago';
-  if (delta.inHours < 24) {
-    return '${delta.inHours} ${delta.inHours == 1 ? 'hour' : 'hours'} ago';
-  }
-  if (delta.inDays == 1) return 'Yesterday';
-  if (delta.inDays < 7) return '${delta.inDays} days ago';
-  if (delta.inDays < 14) return 'Last week';
-  if (delta.inDays < 60) return '${delta.inDays ~/ 7} weeks ago';
-  final months = delta.inDays ~/ 30;
-  return months < 12 ? '$months months ago' : 'Over a year ago';
 }

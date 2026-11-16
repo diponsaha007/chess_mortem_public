@@ -37,7 +37,7 @@ class AnalysisSession extends ChangeNotifier {
     this.searchDepth = 15,
     this.ranksAlternatives = true,
     this.book = const OpeningBook.empty(),
-    this.playerName,
+    this.playerNames = const [],
     this.store,
   });
 
@@ -95,13 +95,13 @@ class AnalysisSession extends ChangeNotifier {
   String? get blackElo => tree.header('BlackElo');
   GameResult? get result => GameResult.parse(tree.header('Result'));
 
-  /// The user's name as it appears in their PGNs.
-  String? playerName;
+  /// The names the user plays under, as they appear in their PGNs.
+  List<String> playerNames;
 
   /// Which side the user played in this game. Never derived from board
   /// orientation.
   Side? get userSide =>
-      sideOfPlayer(playerName, white: whitePlayer, black: blackPlayer);
+      sideOfPlayer(playerNames, white: whitePlayer, black: blackPlayer);
 
   /// True when the key-move skip buttons walk only the user's moves.
   bool get reviewsOneSide => userSide != null;

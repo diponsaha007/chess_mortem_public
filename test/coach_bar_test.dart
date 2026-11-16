@@ -223,11 +223,51 @@ void main() {
   });
 
   group('coachLine', () {
-    test('the book name still outranks every computed line', () {
-      // A fact about the position beats a verdict about the move.
-      final node = _move(classification: Classification.brilliant)
-        ..openingName = 'C20 King\'s Pawn Game';
-      expect(coachLine(node), 'C20 King\'s Pawn Game');
+    test('a book move says what it does, never what its verdict says', () {
+      // Book wins over the verdict: theory is no find and no sacrifice.
+      final node = _move(
+        classification: Classification.brilliant,
+        bestBefore: 'g1f3',
+        played: 'g1f3',
+        reply: 'd7d5',
+      )..openingName = 'A04 Zukertort Opening';
+      final line = coachLine(node, userSide: Side.white);
+      expect(line, startsWith('You '));
+      expect(line, isNot(contains('sacrific')));
+      expect(line, isNot(contains('Zukertort')));
+      // Plain: no praise and no reaction on theory.
+      expect(line, coachLine(node, userSide: Side.white, playful: false));
+      expect(coachReaction(node, userSide: Side.white), isNull);
+    });
+
+    test('a book move not analysed yet reads as its opening', () {
+      final tree = GameTree.empty();
+      final node = tree.addMove(tree.root, Move.parse('e2e4')!)
+        ..openingName = 'B00 King\'s Pawn Game';
+      expect(coachLine(node), 'B00 King\'s Pawn Game');
+    });
+
+    test('the bar labels a book line with the opening\'s family', () {
+      expect(
+        shortOpeningName(
+          'C50 Italian Game: Giuoco Pianissimo, Canal Variation',
+        ),
+        'Italian Game',
+      );
+      expect(shortOpeningName('A10 English Opening'), 'English Opening');
+      expect(shortOpeningName('Sicilian Defense'), 'Sicilian Defense');
+      // A family that names only the first move gives way to its variation.
+      expect(
+        shortOpeningName(
+          "C40 King's Pawn Game: Damiano Defense, Damiano Gambit",
+        ),
+        'Damiano Defense',
+      );
+      expect(
+        shortOpeningName('A46 Indian Defense: Knights Variation'),
+        'Indian Defense',
+      );
+      expect(shortOpeningName('D02 London System, with Be2'), 'London System');
     });
 
     test('an analysed move gets the concept line, in the user\'s voice', () {
@@ -258,6 +298,40 @@ void main() {
       final node = tree.addMove(tree.root, Move.parse('e2e4')!);
       expect(coachLine(node), 'Not analyzed yet.');
       expect(coachLine(tree.root), 'Starting position.');
+    });
+  });
+
+  group('in book', () {
+    Future<void> pumpBook(WidgetTester tester, String line) async {
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final node = _move(classification: Classification.good)
+        ..openingName = 'C50 Italian Game: Giuoco Pianissimo';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CoachBar(node: node, line: line, onTap: () {}),
+          ),
+        ),
+      );
+    }
+
+    testWidgets('the opening labels the line in place of the verdict', (
+      tester,
+    ) async {
+      await pumpBook(tester, 'You fight for the centre.');
+      expect(
+        find.textContaining('Italian Game · You fight for the centre.'),
+        findsOne,
+      );
+      expect(find.textContaining('Good'), findsNothing);
+      expect(find.textContaining('Pianissimo'), findsNothing);
+    });
+
+    testWidgets('a line that is the opening carries no label', (tester) async {
+      await pumpBook(tester, 'C50 Italian Game: Giuoco Pianissimo');
+      expect(find.textContaining('·'), findsNothing);
     });
   });
 

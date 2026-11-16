@@ -222,7 +222,10 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      final session = AnalysisSession(engine: FakeEngine(), playerName: 'Bob');
+      final session = AnalysisSession(
+        engine: FakeEngine(),
+        playerNames: ['Bob'],
+      );
       await session.loadPgn(
         '[Event "Test"]\n[White "Alice"]\n[Black "Bob"]\n\n1. e4 e5 *\n',
       );
@@ -240,7 +243,7 @@ void main() {
 
       final session = AnalysisSession(
         engine: FakeEngine(),
-        playerName: 'Carol',
+        playerNames: ['Carol'],
       );
       await session.loadPgn(
         '[Event "Test"]\n[White "Alice"]\n[Black "Bob"]\n\n1. e4 e5 *\n',
@@ -257,7 +260,10 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      final session = AnalysisSession(engine: FakeEngine(), playerName: 'Bob');
+      final session = AnalysisSession(
+        engine: FakeEngine(),
+        playerNames: ['Bob'],
+      );
       await session.loadPgn('[Event "Test"]\n[White "Bob"]\n\n1. e4 e5 *\n');
       await pumpBoard(tester, session);
       expect(bottomStrip(tester).side, Side.white);
@@ -529,7 +535,7 @@ void main() {
     expect(_inCoachBar(session.coachLineFor(session.current)), findsOne);
   });
 
-  testWidgets('a book move keeps its own name as the title', (tester) async {
+  testWidgets('a book move is titled by its opening', (tester) async {
     tester.view.physicalSize = const Size(360, 740);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -543,15 +549,19 @@ void main() {
 
     session.goForward();
     await tester.pumpAndSettle();
-    expect(_inCoachBar('C20 King\'s Pawn Game'), findsOne);
+    // The bar names the opening's family, as the label or as the line.
+    expect(_inCoachBar('King\'s Pawn Game'), findsOne);
+    final line = session.coachLineFor(session.current);
 
     await tester.tap(find.byTooltip('Why this move?'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Explain more'));
     await tester.pumpAndSettle();
 
-    // The sheet agrees with the bar, and the model's answer is under it.
+    // The sheet is titled by the full name, the bar's line under it, and
+    // the model's answer under that.
     expect(_inSheet('C20 King\'s Pawn Game'), findsOne);
+    expect(_inSheet(line), findsOne);
     expect(_inSheet('Both sides head for the centre.'), findsOne);
   });
 

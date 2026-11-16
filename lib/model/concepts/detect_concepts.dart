@@ -350,8 +350,9 @@ List<Concept> detectConcepts(ConceptInput input) {
   _perpetual(input, after, add);
   _stalemateLines(input, after, add);
 
-  // What only the verdict or the book know.
-  switch (input.verdict) {
+  // What only the verdict or the book know. In book the book does: theory
+  // is said for what it does, never read as a find or a sacrifice.
+  switch (input.openingName == null ? input.verdict : null) {
     case Classification.great:
       add(ConceptKind.onlyMove, Frame.does, null, 'Great: the only move');
     case Classification.miss:

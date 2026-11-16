@@ -38,10 +38,10 @@ void main() {
       final session = AnalysisSession(engine: FakeEngine());
       await session.loadPgn(_pgn);
 
-      session.playerName = 'Queen_Walker_Test';
+      session.playerNames = ['Queen_Walker_Test'];
       expect(session.userSide, Side.white);
 
-      session.playerName = 'Night_Owl_Test';
+      session.playerNames = ['Night_Owl_Test'];
       expect(session.userSide, Side.black);
       expect(session.reviewsOneSide, isTrue);
     });
@@ -50,7 +50,7 @@ void main() {
       final session = AnalysisSession(engine: FakeEngine());
       await session.loadPgn(_pgn);
 
-      session.playerName = '  QUEEN_WALKER_TEST ';
+      session.playerNames = ['  QUEEN_WALKER_TEST '];
       expect(session.userSide, Side.white);
     });
 
@@ -58,7 +58,7 @@ void main() {
       final session = AnalysisSession(engine: FakeEngine());
       await session.loadPgn(_pgn);
 
-      session.playerName = 'somebody else';
+      session.playerNames = ['somebody else'];
       expect(session.userSide, isNull);
     });
 
@@ -68,14 +68,17 @@ void main() {
       final session = AnalysisSession(engine: FakeEngine());
       await session.loadPgn(_pgn);
 
-      session.playerName = '';
+      session.playerNames = [''];
       expect(session.userSide, isNull);
-      session.playerName = '   ';
+      session.playerNames = ['   '];
       expect(session.userSide, isNull);
     });
 
     test('a PGN with no player tags identifies nobody', () async {
-      final session = AnalysisSession(engine: FakeEngine(), playerName: 'me');
+      final session = AnalysisSession(
+        engine: FakeEngine(),
+        playerNames: ['me'],
+      );
       await session.loadPgn(_pgnNoTags);
 
       expect(session.userSide, isNull);
@@ -113,7 +116,7 @@ void main() {
 
     test('walks only your own once you are identified', () async {
       final session = await _sessionWithMistakesOnBothSides();
-      session.playerName = 'Queen_Walker_Test';
+      session.playerNames = ['Queen_Walker_Test'];
 
       final visited = _walkKeyMoves(session);
       expect(visited, isNotEmpty);
@@ -126,7 +129,7 @@ void main() {
 
     test('backwards is filtered the same way as forwards', () async {
       final session = await _sessionWithMistakesOnBothSides();
-      session.playerName = 'Night_Owl_Test';
+      session.playerNames = ['Night_Owl_Test'];
 
       // Start at the end and walk back.
       var node = session.tree.mainline.last;

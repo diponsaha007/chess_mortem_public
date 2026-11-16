@@ -28,6 +28,7 @@ ConceptInput _input(
   bool drawAfter = false,
   bool perpetualInHand = false,
   int repetitions = 1,
+  String? openingName,
 }) {
   final before = Chess.fromSetup(Setup.parseFen(fen));
   return ConceptInput(
@@ -45,6 +46,9 @@ ConceptInput _input(
     drawAfter: drawAfter,
     perpetualInHand: perpetualInHand,
     repetitions: repetitions,
+    openingName: openingName,
+    // Theory is played in the opening.
+    phase: openingName == null ? GamePhase.middlegame : GamePhase.opening,
   );
 }
 
@@ -447,7 +451,74 @@ void main() {
       );
       expect(
         conceptLine(input, userSide: Side.white),
-        'You develop the knight and fight for the centre.',
+        'You develop the knight and fight for d4 and e5.',
+      );
+    });
+
+    group('in book', () {
+      test('a gambit the book names is said as one', () {
+        final input = _input(
+          'rnbqkbnr/ppp1pppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2',
+          'c4',
+          verdict: Classification.best,
+          replyUci: ['e7e6'],
+          openingName: "D06 Queen's Gambit",
+        );
+        expect(
+          bookLine(input, userSide: Side.white),
+          'You offer the pawn on c4 as a gambit.',
+        );
+      });
+
+      test('taking the gambit pawn is taking, never for free', () {
+        final input = _input(
+          'rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2',
+          'dxc4',
+          verdict: Classification.good,
+          replyUci: ['e2e4'],
+          openingName: "D20 Queen's Gambit Accepted",
+        );
+        final line = bookLine(input, userSide: Side.black)!;
+        expect(line, contains('take the pawn on c4'));
+        expect(line, isNot(contains('free')));
+        expect(line, isNot(contains('win')));
+      });
+
+      test('theory the engine calls a mistake reads as its name', () {
+        final input = _input(
+          'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2',
+          'f6',
+          verdict: Classification.mistake,
+          replyUci: ['f3e5'],
+          openingName: "C40 King's Pawn Game: Damiano Defense",
+        );
+        expect(bookLine(input, userSide: Side.black), isNull);
+      });
+    });
+
+    test('a piece developed with an attack the reply answers', () {
+      final input = _input(
+        'r2qkb1r/ppp2ppp/2np1n2/8/2BpP1b1/2P2N2/PP3PPP/RNBQ1RK1 w kq - 1 7',
+        'Qb3',
+        verdict: Classification.best,
+        replyUci: ['a8b8'],
+      );
+      expect(
+        conceptLine(input, userSide: Side.white),
+        'You develop the queen and attack the pawn on b7.',
+      );
+    });
+
+    test('a pawn that stands in the centre occupies it', () {
+      final input = _input(
+        'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+        'e4',
+        verdict: Classification.best,
+        replyUci: ['e7e5'],
+      );
+      expect(
+        conceptLine(input, userSide: Side.white),
+        contains('the centre on e4'),
       );
     });
 

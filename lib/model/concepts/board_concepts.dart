@@ -1292,19 +1292,18 @@ bool _isSlider(Role role) =>
     role == Role.bishop || role == Role.rook || role == Role.queen;
 
 /// Whether pinning the piece on [front] to the slider on [pinner] stops
-/// anything. A pawn is held only if it loses a push, a capture or the
-/// defence of a piece off the pin line: a pawn pinned along its own file
-/// with nothing beside it was never doing anything.
+/// anything. A pawn is held only if it loses a capture or the defence of a
+/// piece off the pin line. A push alone is no pin: a bishop on g7 "pins"
+/// b2 to the rook on a1 only in that b3 would drop the rook, and nobody
+/// says that of a fianchetto.
 bool _pinHolds(Board board, Square front, Square pinner) {
   final piece = board.pieceAt(front)!;
   if (piece.role != Role.pawn) return true;
   final line = ray(pinner, front);
-  final push = front.offset(piece.color == Side.white ? 8 : -8);
-  final reach = [
-    if (push != null && !board.occupied.has(push)) push,
-    ...pawnAttacks(piece.color, front).intersect(board.occupied).squares,
-  ];
-  return reach.any((s) => !line.has(s));
+  return pawnAttacks(
+    piece.color,
+    front,
+  ).intersect(board.occupied).squares.any((s) => !line.has(s));
 }
 
 int _kingValue(Role role) => role == Role.king ? 99 : valueOf(role);

@@ -113,7 +113,7 @@ void main() {
       addTearDown(tester.view.reset);
       final session = AnalysisSession(
         engine: FakeEngine(evalsByFen: {..._evals}),
-        playerName: 'Bob',
+        playerNames: ['Bob'],
       );
       await session.loadPgn(_pgn);
       await tester.pumpWidget(

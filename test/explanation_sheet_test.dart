@@ -31,6 +31,37 @@ void main() {
     );
   }
 
+  testWidgets('a book move is titled by its opening, its line under it', (
+    tester,
+  ) async {
+    Future<void> pump(String line) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ExplanationSheet(
+            moveLabel: 'White played Bc4 · Book',
+            summaryLine: line,
+            openingName: 'C50 Italian Game',
+            status: ExplanationStatus.idle,
+            explanation: null,
+            errorDetail: null,
+            onRetry: () {},
+          ),
+        ),
+      ),
+    );
+
+    await pump('You develop the bishop and clear the way to castle.');
+    expect(find.text('C50 Italian Game'), findsOne);
+    expect(
+      find.text('You develop the bishop and clear the way to castle.'),
+      findsOne,
+    );
+
+    // A line that is the opening's name is said once.
+    await pump('C50 Italian Game');
+    expect(find.text('C50 Italian Game'), findsOne);
+  });
+
   testWidgets('shows a spinner while loading', (tester) async {
     await pumpSheet(tester, status: ExplanationStatus.loading);
 

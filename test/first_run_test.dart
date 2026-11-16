@@ -72,7 +72,7 @@ void main() {
   }) async {
     final session = AnalysisSession(
       engine: FakeEngine(),
-      playerName: playerName,
+      playerNames: [?playerName],
     );
     addTearDown(session.dispose);
     await tester.pumpWidget(
@@ -131,12 +131,13 @@ void main() {
       expect(find.byKey(nameHintKey), findsNothing);
     });
 
-    testWidgets('leads to Settings', (tester) async {
+    testWidgets('opens Settings on the Add account dialog', (tester) async {
       phone(tester);
       await pumpLibrary(tester, await library(), hints: _FakeHints());
-      await tester.tap(find.text('Set name'));
+      await tester.tap(find.widgetWithText(TextButton, 'Add'));
       await tester.pumpAndSettle();
       expect(find.byType(SettingsScreen), findsOne);
+      expect(find.byKey(accountNameFieldKey), findsOne);
     });
   });
 

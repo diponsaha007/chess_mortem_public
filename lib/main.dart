@@ -36,7 +36,7 @@ Future<void> main() async {
     book: book,
     searchDepth: config.engineDepth,
     ranksAlternatives: config.ranksAlternatives,
-    playerName: config.playerName,
+    playerNames: config.playerNames,
     store: analysisStore,
   );
   final library = GameLibrary();

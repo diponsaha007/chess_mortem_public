@@ -506,6 +506,7 @@ const Map<ConceptKind, Set<ConceptKind>> _pairs = {
   ConceptKind.developPiece: {
     ConceptKind.enableCastling,
     ConceptKind.centralControl,
+    ConceptKind.attackPiece,
   },
   ConceptKind.enableCastling: {ConceptKind.developPiece},
   ConceptKind.centralControl: {ConceptKind.developPiece},
@@ -518,6 +519,7 @@ const Map<ConceptKind, Set<ConceptKind>> _pairs = {
   ConceptKind.defendThreat: {ConceptKind.attackPiece, ConceptKind.pawnKick},
   ConceptKind.escapeAttack: {ConceptKind.attackPiece},
   ConceptKind.attackPiece: {
+    ConceptKind.developPiece,
     ConceptKind.defendHanging,
     ConceptKind.defendThreat,
     ConceptKind.escapeAttack,

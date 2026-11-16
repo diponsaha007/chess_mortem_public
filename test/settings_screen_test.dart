@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:chess_mortem/accounts/player_account.dart';
 import 'package:chess_mortem/appearance/appearance_controller.dart';
 import 'package:chess_mortem/appearance/board_appearance.dart';
 import 'package:chess_mortem/engine/nnue_assets.dart';
@@ -372,14 +373,22 @@ void main() {
     expect(saved.hasApiKey, isFalse);
   });
 
-  testWidgets('deleting a key keeps the player name', (tester) async {
-    final store = await pumpSettings(tester, stored: {'player_name': 'magnus'});
+  testWidgets('deleting a key keeps the player name, now an account', (
+    tester,
+  ) async {
+    final store = await pumpSettings(
+      tester,
+      stored: {'player_name': 'pawn_storm_99'},
+    );
+    await scrollTo(tester, find.text('Add key'));
     await addKey(tester, name: 'groq', apiKey: 'gsk-1', provider: 'Groq');
 
     await tester.tap(find.byTooltip('Delete groq'));
     await tester.pumpAndSettle();
 
-    expect((await store.load()).playerName, 'magnus');
+    final account = (await store.load()).accounts.single;
+    expect(account.site, GameSite.other);
+    expect(account.name, 'pawn_storm_99');
   });
 
   testWidgets('the key an older build saved is listed, not lost', (

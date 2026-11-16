@@ -14,6 +14,7 @@ class ExplanationSheet extends StatelessWidget {
     required this.errorDetail,
     required this.onRetry,
     required this.summaryLine,
+    this.openingName,
     this.explainedBy,
     this.betterLine,
     this.onShow,
@@ -25,6 +26,10 @@ class ExplanationSheet extends StatelessWidget {
   /// The title: the coach line, the same as the coach bar. The LLM's
   /// answer, when asked for, goes under it.
   final String summaryLine;
+
+  /// The full opening name of a book move. It is the title then, and
+  /// [summaryLine] (what the move does) goes under it.
+  final String? openingName;
   final ExplanationStatus status;
   final String? explanation;
   final String? errorDetail;
@@ -67,7 +72,14 @@ class ExplanationSheet extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 4),
-            Text(summaryLine, style: theme.textTheme.titleMedium),
+            if (openingName != null) ...[
+              Text(openingName!, style: theme.textTheme.titleMedium),
+              if (summaryLine != openingName) ...[
+                const SizedBox(height: 4),
+                Text(summaryLine, style: theme.textTheme.bodyLarge),
+              ],
+            ] else
+              Text(summaryLine, style: theme.textTheme.titleMedium),
             if (onShow != null) ...[
               const SizedBox(height: 8),
               OutlinedButton.icon(

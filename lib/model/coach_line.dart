@@ -92,8 +92,9 @@ CoachReaction? conceptReaction(
 /// for the coach bar: the paired idea is dropped first, then the check.
 ({String plain, bool concrete}) _plainSentence(
   _Line line,
-  Companions companions,
-) {
+  Companions companions, {
+  int budget = maxFlavoredLength,
+}) {
   final idea = companions.also;
   if (line.kind == ConceptKind.genericQuality && idea != null) {
     final praised = _praiseWithIdea(line, line.about(idea));
@@ -106,7 +107,7 @@ CoachReaction? conceptReaction(
     noCompanions,
   ]) {
     concrete = _special(line) ?? _framed(line, extra);
-    if (concrete == null || concrete.length <= maxFlavoredLength) break;
+    if (concrete == null || concrete.length <= budget) break;
   }
   final text = concrete ?? _generic(line);
   // A sentence may open with the better move, whose case is SAN's ("c3").
@@ -427,7 +428,10 @@ _Act? _action(_Line l) {
           ? ('give', 'gives', 'giving', 'up material for the attack')
           : ('sacrifice', 'sacrifices', 'sacrificing', piece);
     case ConceptKind.gambit:
-      return ('offer', 'offers', 'offering', 'a pawn for quick development');
+      // What the pawn buys is the opening's own story, never said here.
+      return piece == null
+          ? ('offer', 'offers', 'offering', 'a pawn as a gambit')
+          : ('offer', 'offers', 'offering', '$piece as a gambit');
     case ConceptKind.fork:
       return piece == null
           ? ('fork', 'forks', 'forking', 'two pieces')
@@ -535,10 +539,27 @@ _Act? _action(_Line l) {
           ? ('open', 'opens', 'opening', 'the way for $piece')
           : ('develop', 'develops', 'developing', 'the $role');
     case ConceptKind.centralControl:
+      // The squares the detector found, so each move says its own.
       final evidence = l.concept.evidence;
-      return evidence.startsWith('supports ')
-          ? ('support', 'supports', 'supporting', evidence.substring(9))
-          : ('fight', 'fights', 'fighting', 'for the centre');
+      if (evidence.startsWith('supports ')) {
+        return ('support', 'supports', 'supporting', evidence.substring(9));
+      }
+      const takes = 'takes the centre square ';
+      if (evidence.startsWith(takes)) {
+        final at = evidence.substring(takes.length);
+        return ('occupy', 'occupies', 'occupying', 'the centre on $at');
+      }
+      const controls = 'now controls ';
+      if (evidence.startsWith(controls)) {
+        // File by file: "d5 and e4".
+        final squares = evidence.substring(controls.length).split(', ')..sort();
+        final named = squares.length == 1
+            ? squares.single
+            : '${squares.sublist(0, squares.length - 1).join(', ')} '
+                  'and ${squares.last}';
+        return ('fight', 'fights', 'fighting', 'for $named');
+      }
+      return ('fight', 'fights', 'fighting', 'for the centre');
     case ConceptKind.activeSquare:
       return l.concept.evidence.contains('connected')
           ? ('connect', 'connects', 'connecting', 'the rooks')
@@ -982,9 +1003,11 @@ String _generic(_Line l) {
 String _capitalised(String text) =>
     text.isEmpty ? text : text[0].toUpperCase() + text.substring(1);
 
-/// The ONE line about a move: "Starting position." at the root, the opening
-/// in book, [conceptLine] once both evals are in, else [moveSummaryLine].
-/// Seeded by the move, so it always reads the same; [playful] adds reactions.
+/// The ONE line about a move: "Starting position." at the root, [conceptLine]
+/// once both evals are in, else [moveSummaryLine]. In book it is what the
+/// move does ([bookLine]), or the opening's name when there is nothing
+/// concrete to say. Seeded by the move, so it always reads the same;
+/// [playful] adds reactions, never in book.
 String coachLine(
   GameNode node, {
   Side? userSide,
@@ -992,9 +1015,13 @@ String coachLine(
   bool playful = true,
 }) {
   if (node.isRoot) return 'Starting position.';
-  final opening = node.openingName;
-  if (opening != null) return opening;
   final input = conceptInputFor(node, phase: phase);
+  final opening = node.openingName;
+  if (opening != null) {
+    if (input == null) return opening;
+    return bookLine(input, userSide: userSide, seed: _moveSeed(input)) ??
+        opening;
+  }
   if (input == null) return moveSummaryLine(node);
   return conceptLine(
     input,
@@ -1016,6 +1043,96 @@ CoachReaction? coachReaction(
   final input = conceptInputFor(node, phase: phase);
   if (input == null) return null;
   return conceptReaction(input, userSide: userSide, seed: _moveSeed(input));
+}
+
+/// What a book move does, plain, or null when the opening's name should be
+/// the line: nothing concrete to say, or theory the engine calls a mistake
+/// or worse (board code cannot say why a known line is bad, and "You defend
+/// the pawn on e5" would read as approval). No praise, as every book move
+/// is theory, and the line fits the bar beside [shortOpeningName]'s label.
+String? bookLine(ConceptInput input, {Side? userSide, int? seed}) {
+  if (input.verdict?.isMistakeOrWorse ?? false) return null;
+  final found = detectConcepts(input);
+  final pick = _bookPick(input, found);
+  if (_saysNothing(pick)) return null;
+  final label = shortOpeningName(input.openingName ?? '');
+  final sentence = _plainSentence(
+    _Line(pick, input, userSide, seed),
+    companionsFor(input, pick, found),
+    budget: maxFlavoredLength - label.length - ' · '.length,
+  );
+  return sentence.concrete ? sentence.plain : null;
+}
+
+/// [chooseConcept] for a book move, with fixed rules of the book's own.
+/// - A pawn offered where the opening's name says "Gambit" is the gambit
+///   (the ranker reads 2.c4 as centre control).
+/// - Theory gives nothing up for nothing: no "sacrifices", and material
+///   taken is "takes", never "wins … for free" (the line wins it back).
+/// - Nearly every move of theory does something a reviewer names, so a
+///   pick that says nothing gives way to the best-ranked thing it does.
+Concept _bookPick(ConceptInput input, List<Concept> all) {
+  final found = [
+    for (final c in all)
+      if (c.kind != ConceptKind.sacrifice) c,
+  ];
+  if (input.openingName?.contains('Gambit') ?? false) {
+    for (final c in found) {
+      if (c.kind == ConceptKind.gambit && c.frame == Frame.does) return c;
+    }
+  }
+  var pick = chooseConcept(input, found);
+  if (_saysNothing(pick)) {
+    for (final c in rankedConcepts(input, found)) {
+      if (c.frame == Frame.does &&
+          !_saysNothing(c) &&
+          passesLineTests(input, c, found)) {
+        pick = c;
+        break;
+      }
+    }
+  }
+  final won =
+      pick.kind == ConceptKind.captureFree ||
+      pick.kind == ConceptKind.winMaterial;
+  if (won && pick.frame == Frame.does && pick.object != null) {
+    return Concept(
+      ConceptKind.capture,
+      pick.frame,
+      object: pick.object,
+      evidence: 'theory takes it: ${pick.evidence}',
+    );
+  }
+  return pick;
+}
+
+bool _saysNothing(Concept c) =>
+    c.kind == ConceptKind.genericQuality || c.kind == ConceptKind.openingName;
+
+/// Families that name only the first move; their variation is the name.
+const _catchAllOpenings = {
+  "King's Pawn Game",
+  "Queen's Pawn Game",
+  'Indian Defense',
+};
+
+/// An opening's name for a label: "C50 Italian Game: Giuoco Pianissimo"
+/// reads "Italian Game", "C40 King's Pawn Game: Damiano Defense" reads
+/// "Damiano Defense" (a catch-all family gives way to its variation, unless
+/// that is only "… Variation"), and "London System, with Be2" reads "London
+/// System". The ECO code and the rest are left to the full name.
+String shortOpeningName(String name) {
+  final full = name.replaceFirst(RegExp(r'^[A-E]\d\d\s+'), '');
+  final colon = full.indexOf(':');
+  String first(String part) => part.split(',').first.trim();
+  final family = first(colon > 0 ? full.substring(0, colon) : full);
+  if (colon > 0 && _catchAllOpenings.contains(family)) {
+    final variation = first(full.substring(colon + 1));
+    if (variation.isNotEmpty && !variation.endsWith(' Variation')) {
+      return variation;
+    }
+  }
+  return family;
 }
 
 /// Picks a move's wording and reaction, so a move always reads the same.

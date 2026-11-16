@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:dartchess/dartchess.dart';
 
 import 'game_result.dart';
@@ -16,6 +19,7 @@ class SavedGame {
     required this.moveCount,
     required this.addedAt,
     required this.lastOpenedAt,
+    required this.fingerprint,
     this.white,
     this.black,
     this.whiteElo,
@@ -32,6 +36,10 @@ class SavedGame {
   final String? blackElo;
   final GameResult? result;
 
+  /// The same game whatever the PGN's wording: one site's export and the
+  /// app's share of it differ in tags, comments and layout, never in this.
+  final String fingerprint;
+
   /// Full moves, not plies.
   final int moveCount;
   final DateTime addedAt;
@@ -39,9 +47,9 @@ class SavedGame {
   /// What the list is ordered by.
   final DateTime lastOpenedAt;
 
-  /// Which side [playerName] played, or null.
-  Side? userSide(String? playerName) =>
-      sideOfPlayer(playerName, white: white, black: black);
+  /// Which side one of [playerNames] played, or null.
+  Side? userSide(Iterable<String> playerNames) =>
+      sideOfPlayer(playerNames, white: white, black: black);
 
   SavedGame copyWith({DateTime? lastOpenedAt}) => SavedGame(
     id: id,
@@ -49,6 +57,7 @@ class SavedGame {
     moveCount: moveCount,
     addedAt: addedAt,
     lastOpenedAt: lastOpenedAt ?? this.lastOpenedAt,
+    fingerprint: fingerprint,
     white: white,
     black: black,
     whiteElo: whiteElo,
@@ -76,6 +85,7 @@ class SavedGame {
       moveCount: (plies + 1) ~/ 2,
       addedAt: at,
       lastOpenedAt: at,
+      fingerprint: _fingerprint(tree),
       white: tree.header('White'),
       black: tree.header('Black'),
       whiteElo: tree.header('WhiteElo'),
@@ -93,6 +103,7 @@ class SavedGame {
     'blackElo': blackElo,
     'result': result?.name,
     'moveCount': moveCount,
+    'fingerprint': fingerprint,
     'addedAt': addedAt.toIso8601String(),
     'lastOpenedAt': lastOpenedAt.toIso8601String(),
   };
@@ -121,7 +132,31 @@ class SavedGame {
       addedAt: added,
       lastOpenedAt:
           DateTime.tryParse(_string(json['lastOpenedAt']) ?? '') ?? added,
+      fingerprint: _string(json['fingerprint']) ?? _fingerprintOf(pgn),
     );
+  }
+}
+
+/// SHA-256 of the players, the starting position and the mainline moves.
+String _fingerprint(GameTree tree) {
+  String player(String key) => (tree.header(key) ?? '').trim().toLowerCase();
+  final moves = [for (final node in tree.mainline) node.move!.uci];
+  final text = [
+    player('White'),
+    player('Black'),
+    tree.root.position.fen,
+    moves.join(' '),
+  ].join('\n');
+  return sha256.convert(utf8.encode(text)).toString();
+}
+
+/// For entries saved before fingerprints: parsed once, as the library loads.
+/// Text that no longer parses falls back to its own hash.
+String _fingerprintOf(String pgn) {
+  try {
+    return _fingerprint(GameTree.fromPgn(pgn.trim()));
+  } catch (_) {
+    return sha256.convert(utf8.encode(pgn.trim())).toString();
   }
 }
 

@@ -132,18 +132,49 @@ class _PlayerLine extends StatelessWidget {
   }
 }
 
-/// How long ago a game was last opened, roughly.
+const _months = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/// When something happened, for the end of a row: "20 min ago", "2 h ago",
+/// "yesterday", then the date.
 String libraryTimeLabel(DateTime when, {DateTime? now}) {
-  final delta = (now ?? DateTime.now()).difference(when);
-  if (delta.inMinutes < 1) return 'Just now';
+  final at = when.toLocal();
+  final today = now ?? DateTime.now();
+  final delta = today.difference(at);
+  if (delta.inMinutes < 1) return 'just now';
   if (delta.inMinutes < 60) return '${delta.inMinutes} min ago';
-  if (delta.inHours < 24) {
-    return '${delta.inHours} ${delta.inHours == 1 ? 'hour' : 'hours'} ago';
-  }
-  if (delta.inDays == 1) return 'Yesterday';
-  if (delta.inDays < 7) return '${delta.inDays} days ago';
-  if (delta.inDays < 14) return 'Last week';
-  if (delta.inDays < 60) return '${delta.inDays ~/ 7} weeks ago';
-  final months = delta.inDays ~/ 30;
-  return months < 12 ? '$months months ago' : 'Over a year ago';
+  if (delta.inHours < 24) return '${delta.inHours} h ago';
+  // In UTC, where every day has 24 hours.
+  final days = DateTime.utc(
+    today.year,
+    today.month,
+    today.day,
+  ).difference(DateTime.utc(at.year, at.month, at.day)).inDays;
+  if (days == 1) return 'yesterday';
+  final date = '${at.day} ${_months[at.month - 1]}';
+  return at.year == today.year ? date : '$date ${at.year}';
+}
+
+const _monthNames = [
+  'January', 'February', 'March', 'April', 'May', 'June', //
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+/// The group a game is listed under: "Today", "Yesterday", "November", or
+/// "November 2025" in another year.
+String libraryDayLabel(DateTime when, {DateTime? now}) {
+  final at = when.toLocal();
+  final today = now ?? DateTime.now();
+  // In UTC, where every day has 24 hours.
+  final days = DateTime.utc(
+    today.year,
+    today.month,
+    today.day,
+  ).difference(DateTime.utc(at.year, at.month, at.day)).inDays;
+  if (days <= 0) return 'Today';
+  if (days == 1) return 'Yesterday';
+  final month = _monthNames[at.month - 1];
+  return at.year == today.year ? month : '$month ${at.year}';
 }

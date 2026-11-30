@@ -6,6 +6,24 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../logging/app_log.dart';
 import '../screens/log_screen.dart';
 
+/// The app's logo, as tall as a title.
+class AppLogo extends StatelessWidget {
+  const AppLogo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    // Sized on both axes: an SVG has no intrinsic size while it loads.
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(7),
+      child: SizedBox(
+        width: 32,
+        height: 32,
+        child: SvgPicture.asset('assets/logo.svg'),
+      ),
+    );
+  }
+}
+
 /// The logo and app name, for an [AppBar] title. [trailing] follows the name.
 class AppTitle extends StatelessWidget {
   const AppTitle({super.key, this.trailing = const []});
@@ -17,15 +35,7 @@ class AppTitle extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // Sized on both axes: an SVG has no intrinsic size while it loads.
-        ClipRRect(
-          borderRadius: BorderRadius.circular(7),
-          child: SizedBox(
-            width: 32,
-            height: 32,
-            child: SvgPicture.asset('assets/logo.svg'),
-          ),
-        ),
+        const AppLogo(),
         const SizedBox(width: 8),
         const Flexible(
           child: Text('Chess Mortem', overflow: TextOverflow.ellipsis),

@@ -20,6 +20,7 @@ class SavedGame {
     required this.addedAt,
     required this.lastOpenedAt,
     required this.fingerprint,
+    required this.finalFen,
     this.white,
     this.black,
     this.whiteElo,
@@ -40,6 +41,9 @@ class SavedGame {
   /// app's share of it differ in tags, comments and layout, never in this.
   final String fingerprint;
 
+  /// The mainline's last position: the small board on a row.
+  final String finalFen;
+
   /// Full moves, not plies.
   final int moveCount;
   final DateTime addedAt;
@@ -58,6 +62,7 @@ class SavedGame {
     addedAt: addedAt,
     lastOpenedAt: lastOpenedAt ?? this.lastOpenedAt,
     fingerprint: fingerprint,
+    finalFen: finalFen,
     white: white,
     black: black,
     whiteElo: whiteElo,
@@ -86,6 +91,7 @@ class SavedGame {
       addedAt: at,
       lastOpenedAt: at,
       fingerprint: _fingerprint(tree),
+      finalFen: _finalFen(tree),
       white: tree.header('White'),
       black: tree.header('Black'),
       whiteElo: tree.header('WhiteElo'),
@@ -104,6 +110,7 @@ class SavedGame {
     'result': result?.name,
     'moveCount': moveCount,
     'fingerprint': fingerprint,
+    'finalFen': finalFen,
     'addedAt': addedAt.toIso8601String(),
     'lastOpenedAt': lastOpenedAt.toIso8601String(),
   };
@@ -117,6 +124,9 @@ class SavedGame {
     if (id is! String || pgn is! String || pgn.isEmpty) return null;
     final added = DateTime.tryParse(_string(json['addedAt']) ?? '');
     if (added == null) return null;
+    final derived = json['fingerprint'] is String && json['finalFen'] is String
+        ? null
+        : _derive(pgn);
     return SavedGame(
       id: id,
       pgn: pgn,
@@ -132,7 +142,8 @@ class SavedGame {
       addedAt: added,
       lastOpenedAt:
           DateTime.tryParse(_string(json['lastOpenedAt']) ?? '') ?? added,
-      fingerprint: _string(json['fingerprint']) ?? _fingerprintOf(pgn),
+      fingerprint: _string(json['fingerprint']) ?? derived!.fingerprint,
+      finalFen: _string(json['finalFen']) ?? derived!.finalFen,
     );
   }
 }
@@ -150,13 +161,22 @@ String _fingerprint(GameTree tree) {
   return sha256.convert(utf8.encode(text)).toString();
 }
 
-/// For entries saved before fingerprints: parsed once, as the library loads.
-/// Text that no longer parses falls back to its own hash.
-String _fingerprintOf(String pgn) {
+String _finalFen(GameTree tree) =>
+    (tree.mainline.lastOrNull ?? tree.root).position.fen;
+
+/// For entries saved before these were stored: parsed once, as the library
+/// loads. Text that no longer parses falls back to its own hash and the
+/// starting position.
+({String fingerprint, String finalFen}) _derive(String pgn) {
+  final text = pgn.trim();
   try {
-    return _fingerprint(GameTree.fromPgn(pgn.trim()));
+    final tree = GameTree.fromPgn(text);
+    return (fingerprint: _fingerprint(tree), finalFen: _finalFen(tree));
   } catch (_) {
-    return sha256.convert(utf8.encode(pgn.trim())).toString();
+    return (
+      fingerprint: sha256.convert(utf8.encode(text)).toString(),
+      finalFen: kInitialFEN,
+    );
   }
 }
 

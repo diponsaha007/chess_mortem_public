@@ -16,9 +16,10 @@ abstract final class Haptics {
 
   /// A big moment on the board: medium for good news for the reader, heavy
   /// for bad.
-  static void react(CoachReaction reaction) => unawaited(
-    reaction.cheers
-        ? HapticFeedback.mediumImpact()
-        : HapticFeedback.heavyImpact(),
+  static void react(CoachReaction reaction) => outcome(good: reaction.cheers);
+
+  /// The same two buzzes for a puzzle: solved, or a wrong move.
+  static void outcome({required bool good}) => unawaited(
+    good ? HapticFeedback.mediumImpact() : HapticFeedback.heavyImpact(),
   );
 }

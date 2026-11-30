@@ -20,6 +20,8 @@ import '../model/game_tree.dart';
 import '../model/opening_book.dart';
 import '../model/repetition.dart';
 import '../model/sides.dart';
+import '../puzzles/game_puzzle_builder.dart';
+import '../puzzles/puzzle_library.dart';
 import 'analysis_store.dart';
 
 enum ExplanationStatus { idle, loading, ready, failed }
@@ -39,9 +41,13 @@ class AnalysisSession extends ChangeNotifier {
     this.book = const OpeningBook.empty(),
     this.playerNames = const [],
     this.store,
+    this.puzzles,
   });
 
   final ChessEngine engine;
+
+  /// Where puzzles cut from a game go once its sweep ends; null builds none.
+  final PuzzleLibrary? puzzles;
 
   /// Where a game's analysis is kept between runs; null keeps nothing.
   final AnalysisStore? store;
@@ -134,6 +140,12 @@ class AnalysisSession extends ChangeNotifier {
   /// under. Null for a game that is not in the library.
   String? _gameId;
 
+  /// The game was opened on a position ([loadPgn]'s `atPly`).
+  bool _cursorPinned = false;
+
+  /// The library entry the tree came from, or null.
+  String? get gameId => _gameId;
+
   /// The PGN text the tree was read from, as it was given: what Share sends.
   /// Null before a game is loaded and after one fails to parse.
   String? get pgn => _pgn;
@@ -166,7 +178,9 @@ class AnalysisSession extends ChangeNotifier {
   ///
   /// With a [gameId] the analysis saved under it is read back first, so only
   /// what is missing is searched, and whatever is computed is saved again.
-  Future<void> loadPgn(String pgn, {String? gameId}) async {
+  /// With [atPly] the cursor starts on that mainline position and stays
+  /// there: the board does not follow the sweep.
+  Future<void> loadPgn(String pgn, {String? gameId, int? atPly}) async {
     try {
       tree = GameTree.fromPgn(pgn);
       _pgn = pgn;
@@ -178,7 +192,9 @@ class AnalysisSession extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    current = tree.root;
+    final mainline = tree.mainline;
+    _cursorPinned = atPly != null && atPly >= 1 && atPly <= mainline.length;
+    current = _cursorPinned ? mainline[atPly! - 1] : tree.root;
     _explaining.clear();
     _explanationErrors.clear();
     _betterLinesBuilt.clear();
@@ -324,7 +340,7 @@ class AnalysisSession extends ChangeNotifier {
     final mainline = tree.mainline;
     totalToAnalyze = mainline.length + 1;
     analyzedCount = 0;
-    _followingSweep = true;
+    _followingSweep = !_cursorPinned;
     notifyListeners();
 
     final clock = Stopwatch()..start();
@@ -358,6 +374,7 @@ class AnalysisSession extends ChangeNotifier {
         'analysis',
         'analysed $totalMoves moves in ${formatDuration(clock.elapsed)}',
       );
+      unawaited(_buildPuzzles(generation));
     } catch (e) {
       // A search of an earlier game failing says nothing about this one.
       if (generation != _generation) return;
@@ -372,6 +389,34 @@ class AnalysisSession extends ChangeNotifier {
           : 'Analysis failed: $e';
       totalToAnalyze = 0;
       notifyListeners();
+    }
+  }
+
+  /// Cuts the game's puzzles once per game, after its sweep. Its searches
+  /// queue behind the board's own; a new game stops it.
+  Future<void> _buildPuzzles(int generation) async {
+    final puzzles = this.puzzles;
+    final id = _gameId;
+    if (puzzles == null || id == null || puzzles.isBuilt(id)) return;
+    final clock = Stopwatch()..start();
+    try {
+      final built = await buildGamePuzzles(
+        tree: tree,
+        engine: engine,
+        gameId: id,
+        depth: searchDepth,
+        userSide: userSide,
+        cancelled: () => generation != _generation,
+      );
+      if (generation != _generation) return;
+      AppLog.instance.info(
+        'puzzles',
+        'looked for puzzles in ${formatDuration(clock.elapsed)}',
+      );
+      await puzzles.addGamePuzzles(id, built);
+    } catch (e) {
+      if (generation != _generation) return;
+      AppLog.instance.error('puzzles', 'could not look for puzzles: $e');
     }
   }
 

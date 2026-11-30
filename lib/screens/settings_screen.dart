@@ -17,7 +17,9 @@ import '../platform/share_game.dart';
 import '../widgets/appearance_picker.dart';
 import '../widgets/info_note.dart';
 import '../widgets/key_help.dart';
+import '../widgets/play_store.dart';
 import '../widgets/safe_bottom.dart';
+import 'log_screen.dart';
 
 const bundledEngineTileKey = ValueKey('settingsBundledEngine');
 const latestEngineTileKey = ValueKey('settingsLatestEngine');
@@ -36,14 +38,6 @@ const sourceCodeUrl = 'https://github.com/diponsaha007/chess_mortem_public';
 
 /// PRIVACY.md in that repo; `HEAD` follows its default branch.
 const privacyPolicyUrl = '$sourceCodeUrl/blob/HEAD/PRIVACY.md';
-
-const _appId = 'io.github.diponsaha007.chessmortem';
-
-/// The app's Play listing, in the Play Store app where there is one.
-const playStoreAppUrl = 'market://details?id=$_appId';
-
-/// The same listing on the web, for everywhere else.
-const playStoreWebUrl = 'https://play.google.com/store/apps/details?id=$_appId';
 
 /// What "Share Chess Mortem" sends.
 const shareAppText =
@@ -97,6 +91,7 @@ class SettingsScreen extends StatefulWidget {
     this.onRanksAlternativesChanged,
     this.onPlayerNamesChanged,
     this.addAccountOnOpen = false,
+    this.active = true,
     this.nnueAssets,
     this.runningEngineName,
     this.launchLink = launchInBrowser,
@@ -123,6 +118,11 @@ class SettingsScreen extends StatefulWidget {
 
   /// Opens the Add account dialog as soon as the settings are read.
   final bool addAccountOnOpen;
+
+  /// False while this is a tab not on screen. Coming back reads the settings
+  /// again: they may have been changed from elsewhere, and every save writes
+  /// all of them.
+  final bool active;
 
   /// Injectable for tests.
   final LinkLauncher launchLink;
@@ -155,27 +155,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    widget.configStore.load().then(
-      (config) {
-        if (!mounted) return;
-        setState(() {
-          _config = config;
-          _loaded = true;
-        });
+    unawaited(
+      _load().then((_) {
+        if (!mounted || !_loaded) return;
         if (widget.addAccountOnOpen && _freeSites.isNotEmpty) {
           unawaited(_addAccount());
         }
-      },
-      onError: (Object e) {
-        AppLog.instance.error('settings', 'could not read settings: $e');
-        if (mounted) setState(() => _loadError = '$e');
-      },
+      }),
     );
-    _nets.isReady
-        .then((ready) {
-          if (mounted) setState(() => _netsReady = ready);
-        })
-        .catchError((_) {}); // unreadable storage: not downloaded
+  }
+
+  @override
+  void didUpdateWidget(SettingsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) unawaited(_load());
+  }
+
+  /// A read is running: nothing is editable until it answers.
+  bool _loading = false;
+
+  Future<void> _load() async {
+    _loading = true;
+    unawaited(_checkNets());
+    try {
+      final config = await widget.configStore.load();
+      if (!mounted) return;
+      setState(() {
+        _config = config;
+        _loaded = true;
+        _loadError = null;
+      });
+    } catch (e) {
+      AppLog.instance.error('settings', 'could not read settings: $e');
+      if (mounted) setState(() => _loadError = '$e');
+    } finally {
+      _loading = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _checkNets() async {
+    try {
+      final ready = await _nets.isReady;
+      if (mounted) setState(() => _netsReady = ready);
+    } catch (_) {} // unreadable storage: not downloaded
   }
 
   @override
@@ -275,7 +298,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _netsReady = true;
         _downloadProgress = null;
       });
-      if (thenSelect) _apply(_config.copyWith(useLatestEngine: true));
+      if (!thenSelect) return;
+      // The settings may have changed elsewhere while it downloaded.
+      await _load();
+      if (!mounted || _loadError != null) return;
+      _apply(_config.copyWith(useLatestEngine: true));
     } catch (e) {
       AppLog.instance.error('nets', 'download failed: $e');
       if (!mounted) return;
@@ -342,10 +369,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final appearance = AppearanceScope.controllerOf(context);
-    final sounds = MoveSoundsScope.maybeOf(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: AppBar(
+        title: const Text('Settings'),
+        actions: [
+          if (showLogsScreen)
+            IconButton(
+              tooltip: 'Logs',
+              icon: const Icon(Icons.receipt_long_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const LogScreen()),
+              ),
+            ),
+        ],
+      ),
       body: _loadError != null
           ? Center(
               child: Padding(
@@ -358,42 +395,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
             )
           : !_loaded
           ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: withSafeBottom(context, const EdgeInsets.all(16)),
+          : _list(context),
+    );
+  }
+
+  Widget _list(BuildContext context) {
+    final appearance = AppearanceScope.controllerOf(context);
+    final sounds = MoveSoundsScope.maybeOf(context);
+    return AbsorbPointer(
+      absorbing: _loading,
+      child: ListView(
+        padding: withSafeBottom(context, const EdgeInsets.all(16)),
+        children: [
+          if (appearance != null || sounds != null)
+            _Section(
+              title: 'Board',
               children: [
-                if (appearance != null || sounds != null)
-                  _Section(
-                    title: 'Board',
-                    children: [
-                      if (appearance != null)
-                        AppearancePicker(controller: appearance),
-                      if (sounds != null)
-                        SwitchListTile(
-                          key: moveSoundsSwitchKey,
-                          title: const Text('Move sounds'),
-                          value: sounds.enabled,
-                          onChanged: sounds.setEnabled,
-                        ),
-                    ],
+                if (appearance != null)
+                  AppearancePicker(controller: appearance),
+                if (sounds != null)
+                  SwitchListTile(
+                    key: moveSoundsSwitchKey,
+                    title: const Text('Sounds'),
+                    value: sounds.enabled,
+                    onChanged: sounds.setEnabled,
                   ),
-                _Section(
-                  title: 'Your accounts',
-                  children: _accountRows(context),
-                ),
-                _Section(title: 'Analysis', children: _analysisRows(context)),
-                _Section(
-                  title: 'Engine',
-                  note: _engineNote,
-                  children: _engineRows(context),
-                ),
-                _Section(
-                  title: 'Explanations',
-                  note: _keysNote,
-                  children: _explanationRows(context),
-                ),
-                _Section(title: 'About', children: _aboutRows(context)),
               ],
             ),
+          _Section(title: 'Your accounts', children: _accountRows(context)),
+          _Section(title: 'Analysis', children: _analysisRows(context)),
+          _Section(
+            title: 'Engine',
+            note: _engineNote,
+            children: _engineRows(context),
+          ),
+          _Section(
+            title: 'Explanations',
+            note: _keysNote,
+            children: _explanationRows(context),
+          ),
+          _Section(title: 'About', children: _aboutRows(context)),
+        ],
+      ),
     );
   }
 
@@ -569,7 +612,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         title: const Text('Rate Chess Mortem'),
         subtitle: Text('On Google Play', style: detail),
         trailing: const Icon(Icons.open_in_new),
-        onTap: _rateApp,
+        onTap: () => openPlayListing(context, launch: widget.launchLink),
       ),
       ListTile(
         key: shareAppTileKey,
@@ -607,17 +650,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         onTap: () => open(sourceCodeUrl),
       ),
     ];
-  }
-
-  /// The Play Store app's page for this app, or the web listing without it.
-  Future<void> _rateApp() async {
-    try {
-      if (await widget.launchLink(Uri.parse(playStoreAppUrl))) return;
-    } catch (_) {
-      // No Play Store app: the web listing below.
-    }
-    if (!mounted) return;
-    await openLink(context, playStoreWebUrl, launch: widget.launchLink);
   }
 
   /// The share sheet with the app's link; copied where there is none.

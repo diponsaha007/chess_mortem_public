@@ -3,14 +3,15 @@ import 'package:flutter/material.dart';
 
 import 'safe_bottom.dart';
 
-/// What the Share action sends.
-enum ShareFormat { pgn, gif }
+/// What the Share action sends: the PGN as imported, the PGN with the
+/// analysis in it, or the GIF.
+enum ShareFormat { pgn, annotatedPgn, gif }
 
-/// Asks PGN or GIF. The GIF needs the verdicts, so it waits for the analysis
-/// ([gifReady]). Null when dismissed.
+/// Asks which [ShareFormat]. The annotated PGN and the GIF need the
+/// verdicts, so they wait for the analysis ([analysed]). Null when dismissed.
 Future<ShareFormat?> showShareFormatSheet(
   BuildContext context, {
-  required bool gifReady,
+  required bool analysed,
 }) => showModalBottomSheet<ShareFormat>(
   context: context,
   builder: (context) => Padding(
@@ -32,10 +33,21 @@ Future<ShareFormat?> showShareFormatSheet(
           onTap: () => Navigator.of(context).pop(ShareFormat.pgn),
         ),
         ListTile(
+          leading: const Icon(Icons.rate_review_outlined),
+          title: const Text('PGN with analysis'),
+          subtitle: analysed
+              ? null
+              : const Text('Wait for the analysis to finish'),
+          enabled: analysed,
+          onTap: () => Navigator.of(context).pop(ShareFormat.annotatedPgn),
+        ),
+        ListTile(
           leading: const Icon(Icons.gif_box_outlined),
           title: const Text('GIF'),
-          subtitle: gifReady ? null : const Text('After the analysis finishes'),
-          enabled: gifReady,
+          subtitle: analysed
+              ? null
+              : const Text('Wait for the analysis to finish'),
+          enabled: analysed,
           onTap: () => Navigator.of(context).pop(ShareFormat.gif),
         ),
       ],

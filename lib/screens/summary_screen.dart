@@ -1,6 +1,7 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/material.dart';
 
+import '../appearance/app_theme.dart';
 import '../analysis/analysis_session.dart';
 import '../model/accuracy.dart';
 import '../model/classification.dart';
@@ -365,7 +366,7 @@ class _PlayerCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final radius = BorderRadius.circular(14);
+    final radius = BorderRadius.circular(cardRadius);
     return Semantics(
       selected: selected,
       button: true,
@@ -572,8 +573,9 @@ class _Card extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(14),
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(cardRadius),
+        border: Border.fromBorderSide(hairline(theme.colorScheme)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

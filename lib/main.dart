@@ -8,6 +8,7 @@ import 'package:multistockfish/multistockfish.dart';
 
 import 'analysis/analysis_session.dart';
 import 'analysis/analysis_store.dart';
+import 'appearance/app_theme.dart';
 import 'appearance/appearance_controller.dart';
 import 'appearance/board_appearance.dart';
 import 'engine/nnue_assets.dart';
@@ -19,7 +20,9 @@ import 'logging/crash_guard.dart';
 import 'model/game_library.dart';
 import 'model/opening_book.dart';
 import 'platform/incoming_pgn.dart';
-import 'screens/library_screen.dart';
+import 'puzzles/puzzle_library.dart';
+import 'puzzles/puzzle_set.dart';
+import 'screens/home_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,6 +34,13 @@ Future<void> main() async {
   final config = await _loadConfig(configStore);
 
   final analysisStore = AnalysisStore();
+  // The bundled set is decoded in the background; the user's own puzzles
+  // and record are read now.
+  final puzzles = PuzzleLibrary(
+    loadSet: () async =>
+        (await rootBundle.load(PuzzleSet.assetPath)).buffer.asUint8List(),
+  );
+  await puzzles.load();
   final session = AnalysisSession(
     engine: await _buildEngine(config),
     book: book,
@@ -38,6 +48,7 @@ Future<void> main() async {
     ranksAlternatives: config.ranksAlternatives,
     playerNames: config.playerNames,
     store: analysisStore,
+    puzzles: puzzles,
   );
   final library = GameLibrary();
   await _loadLibrary(library);
@@ -200,13 +211,8 @@ class ChessMortemApp extends StatelessWidget {
         sounds: sounds,
         child: MaterialApp(
           title: 'Chess Mortem',
-          theme: ThemeData(
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: Colors.teal,
-              brightness: Brightness.dark,
-            ),
-          ),
-          home: LibraryScreen(
+          theme: appTheme(),
+          home: HomeScreen(
             session: session,
             configStore: configStore,
             library: library,

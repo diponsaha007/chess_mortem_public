@@ -12,6 +12,7 @@ import 'package:chess_mortem/platform/share_game.dart';
 import 'package:chess_mortem/screens/settings_screen.dart';
 import 'package:chess_mortem/widgets/appearance_picker.dart';
 import 'package:chess_mortem/widgets/key_help.dart';
+import 'package:chess_mortem/widgets/play_store.dart';
 import 'package:chessground/chessground.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';

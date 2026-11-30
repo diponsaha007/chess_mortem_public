@@ -1,13 +1,15 @@
 import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:dartchess/dartchess.dart' show Position;
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../model/game_tree.dart';
 
-/// The three clicks a move can make.
-enum MoveSound { move, capture, check }
+/// The three clicks a move can make, and a puzzle's two: solved and a wrong
+/// move.
+enum MoveSound { move, capture, check, solved, failed }
 
 /// The sound of the move INTO [node], or null at the root. A check wins over
 /// a capture; castling is an ordinary move.
@@ -122,6 +124,23 @@ class MoveSounds extends ChangeNotifier {
     if (!_enabled) return;
     final sound = moveSoundFor(node);
     if (sound != null) _player.play(sound);
+  }
+
+  /// The sound of a move off the game tree (a puzzle's): check first, then
+  /// capture.
+  void playMove({required Position after, required bool capture}) {
+    if (!_enabled) return;
+    _player.play(
+      after.isCheck
+          ? MoveSound.check
+          : (capture ? MoveSound.capture : MoveSound.move),
+    );
+  }
+
+  /// A puzzle solved, or a wrong move in one.
+  void playOutcome({required bool solved}) {
+    if (!_enabled) return;
+    _player.play(solved ? MoveSound.solved : MoveSound.failed);
   }
 
   @override

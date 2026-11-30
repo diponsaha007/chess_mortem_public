@@ -5,9 +5,11 @@ import 'package:chess_mortem/model/game_library.dart';
 import 'package:chess_mortem/model/hint_store.dart';
 import 'package:chess_mortem/platform/incoming_pgn.dart';
 import 'package:chess_mortem/screens/board_screen.dart';
+import 'package:chess_mortem/screens/home_screen.dart';
 import 'package:chess_mortem/screens/library_screen.dart';
 import 'package:chess_mortem/screens/settings_screen.dart';
 import 'package:chess_mortem/widgets/key_help.dart';
+import 'package:chess_mortem/widgets/play_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,15 +36,22 @@ const _otherPgn = '''
 ''';
 
 class _FakeHints extends HintStore {
-  _FakeHints({this.dismissed = false});
+  _FakeHints({this.dismissed = false, this.reviewAnswered = true});
 
   bool dismissed;
+  bool reviewAnswered;
 
   @override
   Future<bool> isNameHintDismissed() async => dismissed;
 
   @override
   Future<void> dismissNameHint() async => dismissed = true;
+
+  @override
+  Future<bool> isReviewCardAnswered() async => reviewAnswered;
+
+  @override
+  Future<void> answerReviewCard() async => reviewAnswered = true;
 }
 
 const _incomingChannel = MethodChannel('chess_mortem/incoming');
@@ -69,6 +78,7 @@ void main() {
     String? playerName,
     HintStore? hints,
     IncomingPgn? incoming,
+    LinkLauncher launchLink = launchInBrowser,
   }) async {
     final session = AnalysisSession(
       engine: FakeEngine(),
@@ -77,12 +87,13 @@ void main() {
     addTearDown(session.dispose);
     await tester.pumpWidget(
       MaterialApp(
-        home: LibraryScreen(
+        home: HomeScreen(
           session: session,
           configStore: FakeConfigStore(hasKey: false),
           library: library,
           hints: hints ?? _FakeHints(dismissed: true),
           incoming: incoming,
+          launchLink: launchLink,
         ),
       ),
     );
@@ -141,6 +152,73 @@ void main() {
     });
   });
 
+  group('the review card', () {
+    for (final size in const [Size(320, 568), Size(360, 740)]) {
+      testWidgets('asks once, and dismissing is for good at $size', (
+        tester,
+      ) async {
+        phone(tester, size);
+        final hints = _FakeHints(dismissed: true, reviewAnswered: false);
+        await pumpLibrary(tester, await library(), hints: hints);
+
+        expect(find.byKey(reviewCardKey), findsOne);
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(find.text('Leave me alone'));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(reviewCardKey), findsNothing);
+        expect(hints.reviewAnswered, isTrue);
+      });
+    }
+
+    testWidgets('opens the Play listing, and is gone for good', (tester) async {
+      phone(tester);
+      final hints = _FakeHints(dismissed: true, reviewAnswered: false);
+      final opened = <String>[];
+      await pumpLibrary(
+        tester,
+        await library(),
+        hints: hints,
+        launchLink: (url) async {
+          opened.add(url.toString());
+          return true;
+        },
+      );
+
+      await tester.tap(find.text('Leave a review'));
+      await tester.pumpAndSettle();
+
+      expect(opened, [playStoreAppUrl]);
+      expect(find.byKey(reviewCardKey), findsNothing);
+      expect(hints.reviewAnswered, isTrue);
+    });
+
+    testWidgets('is not shown once answered', (tester) async {
+      phone(tester);
+      await pumpLibrary(tester, await library());
+      expect(find.byKey(reviewCardKey), findsNothing);
+    });
+
+    testWidgets('waits for the start after the name hint', (tester) async {
+      phone(tester);
+      final hints = _FakeHints(reviewAnswered: false);
+      await pumpLibrary(tester, await library(), hints: hints);
+      expect(find.byKey(nameHintKey), findsOne);
+      expect(find.byKey(reviewCardKey), findsNothing);
+
+      await tester.tap(find.text('Not now'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(reviewCardKey), findsNothing);
+      expect(hints.reviewAnswered, isFalse);
+
+      // The next start.
+      await tester.pumpWidget(const SizedBox());
+      await pumpLibrary(tester, await library(), hints: hints);
+      expect(find.byKey(reviewCardKey), findsOne);
+    });
+  });
+
   group('a PGN from outside the app', () {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -184,7 +262,7 @@ void main() {
       launchedWith(null);
       final games = await library();
       final session = await pumpLibrary(tester, games, incoming: IncomingPgn());
-      await tester.tap(find.text('Night_Owl_Test'));
+      await tester.tap(find.textContaining('Night_Owl_Test'));
       await tester.pumpAndSettle();
       expect(session.whitePlayer, 'Queen_Walker_Test');
 

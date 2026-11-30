@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../appearance/app_theme.dart';
 import '../widgets/game_card_parts.dart';
 import 'game_lookup.dart';
 
-/// A game found online, drawn like a library card. [trailing] sits at the
+/// A game found online, with both its players. [trailing] sits at the
 /// end of the details line: "In library", or "Review".
 class RemoteGameCard extends StatelessWidget {
   const RemoteGameCard({
@@ -11,7 +12,6 @@ class RemoteGameCard extends StatelessWidget {
     required this.game,
     required this.playerNames,
     required this.onTap,
-    this.highlight = false,
     this.trailing,
   });
 
@@ -19,14 +19,12 @@ class RemoteGameCard extends StatelessWidget {
   final List<String> playerNames;
   final VoidCallback onTap;
 
-  /// Outlined, for a new game.
-  final bool highlight;
   final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final radius = BorderRadius.circular(14);
+    final radius = BorderRadius.circular(cardRadius);
     final details = [
       game.account.site.label,
       ?game.timeControl,
@@ -34,17 +32,8 @@ class RemoteGameCard extends StatelessWidget {
       libraryTimeLabel(game.endedAt),
     ].join(' · ');
     return Material(
-      color: highlight
-          ? theme.colorScheme.primaryContainer.withValues(alpha: 0.35)
-          : theme.colorScheme.surfaceContainer,
-      shape: RoundedRectangleBorder(
-        borderRadius: radius,
-        side: highlight
-            ? BorderSide(
-                color: theme.colorScheme.primary.withValues(alpha: 0.5),
-              )
-            : BorderSide.none,
-      ),
+      color: theme.colorScheme.surfaceContainerLow,
+      shape: cardShape(theme.colorScheme),
       child: InkWell(
         onTap: onTap,
         borderRadius: radius,

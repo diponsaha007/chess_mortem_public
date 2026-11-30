@@ -23,6 +23,7 @@ import '../model/game_tree.dart';
 import '../model/pv_line.dart';
 import '../model/sides.dart';
 import '../platform/share_game.dart';
+import '../share/annotated_pgn.dart';
 import '../share/game_gif.dart';
 import '../widgets/app_bar_parts.dart';
 import '../widgets/coach_bar.dart';
@@ -30,8 +31,10 @@ import '../widgets/eval_bar.dart';
 import '../widgets/explanation_sheet.dart';
 import '../widgets/material_bar.dart';
 import '../widgets/move_list.dart';
+import '../widgets/play_store.dart';
 import '../widgets/share_sheet.dart';
 import 'app_routes.dart';
+import 'puzzle_screen.dart';
 import 'summary_screen.dart';
 
 /// The verdict badge over the board, told apart from the identical ones in
@@ -163,7 +166,47 @@ class _BoardScreenState extends State<BoardScreen> {
     _orientedFor = session.tree;
     _orientation = session.userSide ?? Side.white;
     session.addListener(_onSessionChanged);
+    session.puzzles?.lastBuild.addListener(_onPuzzlesBuilt);
     _scheduleBetterLine();
+  }
+
+  /// "This game gave you 2 puzzles.", once the open game's are cut.
+  void _onPuzzlesBuilt() {
+    final puzzles = session.puzzles;
+    final build = puzzles?.lastBuild.value;
+    if (puzzles == null || build == null || build.gameId != session.gameId) {
+      return;
+    }
+    if (!mounted || build.puzzles.isEmpty) return;
+    // Not over Summary or Settings: the news is for the board.
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    final n = build.puzzles.length;
+    // The snackbar outlives the board (the messenger is the app's), so its
+    // action must not reach for this screen's context.
+    final navigator = Navigator.of(context);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          n == 1
+              ? 'This game gave you 1 puzzle.'
+              : 'This game gave you $n puzzles.',
+        ),
+        persist: false,
+        action: SnackBarAction(
+          label: 'Solve',
+          onPressed: () => navigator.push(
+            MaterialPageRoute<void>(
+              builder: (_) => PuzzleScreen(
+                library: puzzles,
+                puzzle: build.puzzles.first,
+                evaluate: (fen) =>
+                    session.engine.evaluate(fen, depth: session.searchDepth),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -173,6 +216,7 @@ class _BoardScreenState extends State<BoardScreen> {
     _reaction.cancel();
     _discardExplainer();
     session.removeListener(_onSessionChanged);
+    session.puzzles?.lastBuild.removeListener(_onPuzzlesBuilt);
     _boardController.dispose();
     super.dispose();
   }
@@ -495,12 +539,14 @@ class _BoardScreenState extends State<BoardScreen> {
     if (!sharer.sharesFiles) return _sharePgn(sharer);
     final format = await showShareFormatSheet(
       context,
-      gifReady: !session.isAnalyzing,
+      analysed: !session.isAnalyzing,
     );
     if (!mounted) return;
     switch (format) {
       case ShareFormat.pgn:
         await _sharePgn(sharer);
+      case ShareFormat.annotatedPgn:
+        await _shareAnnotatedPgn(sharer);
       case ShareFormat.gif:
         await _shareGif(sharer);
       case null:
@@ -526,6 +572,18 @@ class _BoardScreenState extends State<BoardScreen> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(const SnackBar(content: Text('PGN copied')));
+  }
+
+  /// Shares the mainline with its evals, verdicts, coach lines and better
+  /// lines, for any chess program to read.
+  Future<void> _shareAnnotatedPgn(GameSharer sharer) async {
+    final pgn = annotatedPgn(
+      session.tree,
+      // Read by someone else: sides by colour, not "You".
+      coachLineFor: (node) => session.coachLineFor(node, neutral: true),
+      appLink: playStoreWebUrl,
+    );
+    await sharer.share(pgn, subject: _shareSubject);
   }
 
   /// Renders the mainline as a GIF behind a progress dialog, then shares the

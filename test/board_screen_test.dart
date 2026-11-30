@@ -1133,7 +1133,7 @@ void main() {
       expect(sharer.files, isEmpty);
     });
 
-    testWidgets('the GIF waits for the analysis', (tester) async {
+    testWidgets('the analysis choices wait for the analysis', (tester) async {
       final engine = _GatedEngine(stopAfter: 1);
       final session = AnalysisSession(engine: engine);
       unawaited(session.loadPgn(players));
@@ -1143,13 +1143,33 @@ void main() {
         sharesFiles: true,
         session: session,
       );
-      expect(find.text('After the analysis finishes'), findsOne);
-      final gif = tester.widget<ListTile>(
-        find.ancestor(of: find.text('GIF'), matching: find.byType(ListTile)),
-      );
-      expect(gif.enabled, isFalse);
+      expect(find.text('Wait for the analysis to finish'), findsNWidgets(2));
+      for (final label in ['PGN with analysis', 'GIF']) {
+        final tile = tester.widget<ListTile>(
+          find.ancestor(of: find.text(label), matching: find.byType(ListTile)),
+        );
+        expect(tile.enabled, isFalse, reason: label);
+      }
       expect(sharer.files, isEmpty);
       engine.gate.complete();
+    });
+
+    testWidgets('shares the PGN with its analysis as text', (tester) async {
+      final sharer = await pumpAndShare(
+        tester,
+        hasSheet: true,
+        sharesFiles: true,
+      );
+      await tester.tap(find.text('PGN with analysis'));
+      await tester.pumpAndSettle();
+      expect(sharer.shared, hasLength(1));
+      final pgn = sharer.shared.single;
+      expect(pgn, contains('[Annotator "Chess Mortem"]'));
+      expect(pgn, contains('[White "Ann Example"]'));
+      expect(pgn, contains('[%eval'));
+      expect(pgn, contains('Analysed with Chess Mortem: https://play.google'));
+      expect(sharer.subject, 'Ann Example vs Ben Sample');
+      expect(sharer.files, isEmpty);
     });
 
     testWidgets('shares the analysed game as a GIF file', (tester) async {

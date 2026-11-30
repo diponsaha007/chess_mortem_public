@@ -1,18 +1,25 @@
 import 'dart:async';
 
+import 'package:chess_mortem/accounts/player_account.dart';
 import 'package:chess_mortem/analysis/analysis_session.dart';
+import 'package:chess_mortem/llm/llm_config.dart';
+import 'package:chess_mortem/llm/llm_config_store.dart';
 import 'package:chess_mortem/model/game_library.dart';
 import 'package:chess_mortem/model/saved_game.dart';
 import 'package:chess_mortem/screens/board_screen.dart';
-import 'package:chess_mortem/screens/library_screen.dart';
+import 'package:chess_mortem/screens/home_screen.dart';
+import 'package:chess_mortem/screens/settings_screen.dart';
 import 'package:chess_mortem/widgets/game_card_parts.dart';
-import 'package:chess_mortem/widgets/side_marks.dart';
+import 'package:chess_mortem/widgets/mini_board.dart';
+import 'package:dartchess/dartchess.dart' show Side;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fakes/fake_engine.dart';
 import 'fakes/fake_config_store.dart';
 import 'fakes/fake_library_store.dart';
+import 'fakes/fake_secure_storage.dart';
 
 const _wonPgn = '''
 [White "Queen_Walker_Test"]
@@ -56,7 +63,7 @@ Future<void> pumpLibrary(
   addTearDown(session.dispose);
   await tester.pumpWidget(
     MaterialApp(
-      home: LibraryScreen(
+      home: HomeScreen(
         session: session,
         configStore: FakeConfigStore(hasKey: false),
         library: library,
@@ -68,7 +75,7 @@ Future<void> pumpLibrary(
 
 void main() {
   for (final size in _sizes) {
-    testWidgets('a saved game reads as a card at $size', (tester) async {
+    testWidgets('a saved game reads as a row at $size', (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -76,16 +83,43 @@ void main() {
 
       await pumpLibrary(tester, library, playerName: 'Queen_Walker_Test');
 
-      expect(find.text('Queen_Walker_Test'), findsOne);
-      expect(find.text('Night_Owl_Test'), findsOne);
-      expect(find.text('1290'), findsOne);
-      expect(find.text('1325'), findsOne);
-      expect(find.text('1–0'), findsOne);
-      expect(find.textContaining('3 moves'), findsOne);
+      // Both players and their ratings; the result from the user's side.
+      expect(find.text('Queen_Walker_Test  1290'), findsOne);
+      expect(find.text('Night_Owl_Test  1325'), findsOne);
+      expect(find.text('Won'), findsOne);
+      expect(find.text('3 moves'), findsOne);
+      // Under the day it was last opened.
+      expect(find.text('Today'), findsOne);
+      expect(find.text('1 game'), findsOne);
+      final board = tester.widget<MiniBoard>(find.byType(MiniBoard));
+      expect(board.fen, library.games.single.finalFen);
+      expect(board.orientation, Side.white);
       // No overflow at either size.
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('a long name wraps and is never cut', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final library = await loadedLibrary([
+      _wonPgn
+          .replaceAll('Queen_Walker_Test', 'Bartholomew Longname-Invented')
+          .replaceAll('Night_Owl_Test', 'averyveryverylongusernamefortest'),
+    ]);
+
+    await pumpLibrary(tester, library);
+
+    for (final name in ['Bartholomew', 'averyvery', 'White won']) {
+      final line = tester.renderObject<RenderParagraph>(
+        find.textContaining(name),
+      );
+      expect(line.didExceedMaxLines, isFalse);
+      expect(line.maxLines, isNull);
+    }
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('the result is said from the user\'s side', (tester) async {
     tester.view.physicalSize = const Size(360, 740);
@@ -95,10 +129,15 @@ void main() {
 
     await pumpLibrary(tester, library, playerName: 'Queen_Walker_Test');
 
-    expect(find.text('YOU WON'), findsOne);
-    expect(find.text('YOU LOST'), findsOne);
-    // One chip per card: the user is one of the two players in each.
-    expect(find.byType(YouChip), findsExactly(2));
+    expect(find.text('Won'), findsOne);
+    expect(find.text('Lost'), findsOne);
+    // Each board is seen from the user's side.
+    expect(
+      tester
+          .widgetList<MiniBoard>(find.byType(MiniBoard))
+          .map((b) => b.orientation),
+      unorderedEquals([Side.white, Side.black]),
+    );
   });
 
   testWidgets('with no player name the result is said by colour', (
@@ -111,8 +150,9 @@ void main() {
 
     await pumpLibrary(tester, library);
 
-    expect(find.text('WHITE WON'), findsOne);
-    expect(find.byType(YouChip), findsNothing);
+    expect(find.text('Queen_Walker_Test  1290'), findsOne);
+    expect(find.text('Night_Owl_Test  1325'), findsOne);
+    expect(find.text('White won'), findsOne);
   });
 
   testWidgets('tapping a game loads it and opens the board', (tester) async {
@@ -122,7 +162,7 @@ void main() {
     final library = await loadedLibrary([_wonPgn]);
 
     await pumpLibrary(tester, library, playerName: 'Queen_Walker_Test');
-    await tester.tap(find.text('Night_Owl_Test'));
+    await tester.tap(find.textContaining('Night_Owl_Test'));
     await tester.pumpAndSettle();
 
     expect(find.byType(BoardScreen), findsOne);
@@ -135,18 +175,20 @@ void main() {
     final library = await loadedLibrary([_wonPgn]);
 
     await pumpLibrary(tester, library, playerName: 'Queen_Walker_Test');
-    await tester.tap(find.byTooltip('Delete game'));
+    await tester.tap(find.byTooltip('More for this game'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Night_Owl_Test'), findsNothing);
+    expect(find.textContaining('Night_Owl_Test  '), findsNothing);
     expect(find.text('No games yet'), findsOne);
 
     await tester.tap(find.text('Undo'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Night_Owl_Test'), findsOne);
+    expect(find.textContaining('Night_Owl_Test'), findsOne);
   });
 
   testWidgets('the Undo offer goes away by itself', (tester) async {
@@ -156,7 +198,9 @@ void main() {
     final library = await loadedLibrary([_wonPgn]);
 
     await pumpLibrary(tester, library, playerName: 'Queen_Walker_Test');
-    await tester.tap(find.byTooltip('Delete game'));
+    await tester.tap(find.byTooltip('More for this game'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
     await tester.pumpAndSettle();
@@ -177,12 +221,14 @@ void main() {
     final library = await loadedLibrary([_wonPgn]);
 
     await pumpLibrary(tester, library, playerName: 'Queen_Walker_Test');
-    await tester.tap(find.byTooltip('Delete game'));
+    await tester.tap(find.byTooltip('More for this game'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Night_Owl_Test'), findsOne);
+    expect(find.textContaining('Night_Owl_Test'), findsOne);
     expect(library.games, hasLength(1));
   });
 
@@ -261,25 +307,88 @@ void main() {
     expect(find.byType(BoardScreen), findsOne);
   });
 
+  testWidgets('the tabs switch, and back returns to Games', (tester) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await pumpLibrary(tester, await loadedLibrary([_wonPgn]));
+    expect(find.byKey(addGameKey), findsOne);
+    // No puzzle library, no Puzzles tab.
+    expect(find.byKey(homeTabKey(HomeTab.puzzles)), findsNothing);
+
+    await tester.tap(find.byKey(homeTabKey(HomeTab.settings)));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsScreen), findsOne);
+    expect(find.byType(BackButton), findsNothing);
+    expect(find.byKey(addGameKey), findsNothing);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsScreen), findsNothing);
+    expect(find.byKey(addGameKey), findsOne);
+  });
+
+  testWidgets('the Settings tab reads again what changed elsewhere', (
+    tester,
+  ) async {
+    final store = LlmConfigStore(FakeSecureStorage());
+    final session = AnalysisSession(engine: FakeEngine());
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          session: session,
+          configStore: store,
+          library: await loadedLibrary([_wonPgn]),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(homeTabKey(HomeTab.settings)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(homeTabKey(HomeTab.games)));
+    await tester.pumpAndSettle();
+
+    // Saved by the Find screen, say, while the tab is kept out of sight.
+    await store.save(
+      LlmConfig(
+        accounts: const [PlayerAccount(GameSite.lichess, 'Queen_Walker_Test')],
+      ),
+    );
+    await tester.tap(find.byKey(homeTabKey(HomeTab.settings)));
+    await tester.pumpAndSettle();
+    expect(find.text('Queen_Walker_Test'), findsOne);
+    // A save here keeps it.
+    await tester.tap(find.byKey(criticalMovesSwitchKey));
+    await tester.pumpAndSettle();
+    expect((await store.load()).accounts, hasLength(1));
+  });
+
+  test('a game is listed under the day or month it was opened', () {
+    final now = DateTime(2026, 11, 29, 9);
+    expect(libraryDayLabel(DateTime(2026, 11, 29, 1), now: now), 'Today');
+    expect(libraryDayLabel(DateTime(2026, 11, 28, 23), now: now), 'Yesterday');
+    expect(libraryDayLabel(DateTime(2026, 11, 2), now: now), 'November');
+    expect(libraryDayLabel(DateTime(2025, 12, 2), now: now), 'December 2025');
+  });
+
   group('libraryTimeLabel', () {
     final now = DateTime(2026, 8, 18, 12);
     String label(Duration ago) => libraryTimeLabel(now.subtract(ago), now: now);
 
-    test('reads in words, roughly', () {
-      expect(label(const Duration(seconds: 20)), 'Just now');
+    test('is short, then the date', () {
+      expect(label(const Duration(seconds: 20)), 'just now');
       expect(label(const Duration(minutes: 5)), '5 min ago');
-      expect(label(const Duration(hours: 1)), '1 hour ago');
-      expect(label(const Duration(hours: 5)), '5 hours ago');
-      expect(label(const Duration(days: 1)), 'Yesterday');
-      expect(label(const Duration(days: 3)), '3 days ago');
-      expect(label(const Duration(days: 9)), 'Last week');
-      expect(label(const Duration(days: 20)), '2 weeks ago');
-      expect(label(const Duration(days: 200)), '6 months ago');
-      expect(label(const Duration(days: 800)), 'Over a year ago');
+      expect(label(const Duration(hours: 1)), '1 h ago');
+      expect(label(const Duration(hours: 23)), '23 h ago');
+      expect(label(const Duration(days: 1)), 'yesterday');
+      expect(label(const Duration(hours: 37)), '16 Aug');
+      expect(label(const Duration(days: 3)), '15 Aug');
+      expect(label(const Duration(days: 800)), '9 Jun 2024');
     });
 
     test('a clock that went backwards still reads', () {
-      expect(label(const Duration(days: -2)), 'Just now');
+      expect(label(const Duration(days: -2)), 'just now');
     });
   });
 }

@@ -175,6 +175,15 @@ void main() {
       expect(SavedGame.fromJson(json)!.fingerprint, saved.fingerprint);
     });
 
+    test('a game keeps its last position; an older entry gets one on load', () {
+      final saved = SavedGame.fromPgn(_pgn)!;
+      expect(saved.finalFen, startsWith('r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/'));
+      final json = saved.toJson();
+      expect(SavedGame.fromJson(json)!.finalFen, saved.finalFen);
+      json.remove('finalFen');
+      expect(SavedGame.fromJson(json)!.finalFen, saved.finalFen);
+    });
+
     test('opening a game moves it to the top', () async {
       final library = GameLibrary(store: FakeLibraryStore(const []));
       await library.load();

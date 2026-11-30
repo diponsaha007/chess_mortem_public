@@ -9,6 +9,7 @@ import 'package:chess_mortem/llm/llm_config_store.dart';
 import 'package:chess_mortem/model/game_library.dart';
 import 'package:chess_mortem/model/saved_game.dart';
 import 'package:chess_mortem/screens/board_screen.dart';
+import 'package:chess_mortem/screens/home_screen.dart';
 import 'package:chess_mortem/screens/library_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -257,7 +258,7 @@ void main() {
       }
       await tester.pumpWidget(
         MaterialApp(
-          home: LibraryScreen(
+          home: HomeScreen(
             session: session,
             configStore: store,
             library: library,
@@ -281,24 +282,23 @@ void main() {
           }),
         );
 
-        expect(find.text('UP NEXT'), findsOne);
-        expect(find.text('HISTORY'), findsOne);
-        expect(find.textContaining('Lichess ·'), findsOne);
-        expect(find.text('Hide'), findsNothing);
-        expect(find.text('Review'), findsNothing);
+        expect(find.text('New games'), findsOne);
+        expect(find.text('History'), findsOne);
+        expect(find.text('Lichess · 1 h ago'), findsOne);
+        expect(find.text('Won · Blitz 5+0'), findsOne);
         expect(find.text('Opponent_A'), findsOne);
         expect(tester.takeException(), isNull);
       });
     }
 
-    testWidgets('Review adds the game and opens it', (tester) async {
+    testWidgets('Analyse adds the game and opens it', (tester) async {
       final library = await pumpLibrary(
         tester,
         lookup: FakeGameLookup({
           _lichess: [_game('Opponent_A')],
         }),
       );
-      await tester.tap(find.text('Opponent_A'));
+      await tester.tap(find.text('Analyse'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
 
@@ -314,9 +314,9 @@ void main() {
         }),
         withSavedGame: false,
       );
-      expect(find.text('UP NEXT'), findsOne);
+      expect(find.text('New games'), findsOne);
       expect(find.text('Opponent_A'), findsOne);
-      expect(find.text('HISTORY'), findsNothing);
+      expect(find.text('History'), findsNothing);
       expect(find.byKey(addGameKey), findsOne);
     });
 
@@ -334,9 +334,11 @@ void main() {
           _lichess.key: DateTime.now().subtract(const Duration(days: 1)),
         }),
       );
-      expect(find.text('Opponent_3'), findsOne);
+      expect(find.textContaining('Opponent_3'), findsOne);
       expect(find.text('Opponent_4'), findsNothing);
 
+      await tester.ensureVisible(find.byKey(moreNewGamesKey));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(moreNewGamesKey));
       await tester.pumpAndSettle();
       expect(find.text('Opponent_5'), findsOne);

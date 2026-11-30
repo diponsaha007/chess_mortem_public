@@ -61,8 +61,16 @@ enum LlmProvider {
     baseUrl: 'https://openrouter.ai/api/v1',
     presets: [
       // Free models, so a key without credits works. Left to think, the
-      // free models spend the whole token cap and answer nothing. Both are
-      // served by NVIDIA; Nano Omni there is often at its request limit.
+      // free models spend the whole token cap and answer nothing. Particle 1
+      // is wrong less often than Ultra and much faster. NVIDIA serves the
+      // other two; Nano Omni there is often at its request limit.
+      LlmPreset(
+        model: 'particle-ai/particle-1:free',
+        label: 'Particle 1 (free)',
+        extras: {
+          'reasoning': {'enabled': false},
+        },
+      ),
       LlmPreset(
         model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
         label: 'Nemotron Ultra 550B (free)',

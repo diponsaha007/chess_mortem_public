@@ -227,7 +227,7 @@ void main() {
       size: const Size(400, 1400),
     );
 
-    expect(find.textContaining('Analysed by Fake engine'), findsOne);
+    expect(find.textContaining('Analyzed by Fake engine'), findsOne);
     expect(find.textContaining('depth 15'), findsOne);
   });
 
@@ -412,7 +412,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final lastLine = find.textContaining('Analysed by');
+    final lastLine = find.textContaining('Analyzed by');
     await tester.scrollUntilVisible(lastLine, 200);
     await tester.pumpAndSettle();
     expect(tester.getBottomLeft(lastLine).dy, lessThan(800 - 48));

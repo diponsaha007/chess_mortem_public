@@ -161,17 +161,7 @@ List<GifFrame> gifFramesFor(
 }) {
   final moves = tree.mainline;
   return [
-    GifFrame(
-      board: tree.root.position.board,
-      duration: moves.isEmpty ? gifEndDuration : gifStartDuration,
-      eval: tree.root.eval,
-    ),
-    for (final (i, node) in moves.indexed)
-      _frameFor(
-        node,
-        isLast: i == moves.length - 1,
-        coachLineFor: coachLineFor,
-      ),
+    ..._lineFrames(tree.root, moves, coachLineFor: coachLineFor),
     if (moves.isNotEmpty)
       GifFrame(
         board: moves.last.position.board,
@@ -181,9 +171,39 @@ List<GifFrame> gifFramesFor(
   ];
 }
 
+/// The frames for one line from a set-up position: [moves] from [start].
+/// The first move is the one being asked about, so its coach line is
+/// captioned too. No summary card: accuracy says nothing about a few moves.
+List<GifFrame> gifFramesForLine(
+  GameNode start,
+  List<GameNode> moves, {
+  String Function(GameNode node)? coachLineFor,
+}) => _lineFrames(start, moves, coachLineFor: coachLineFor, captionFirst: true);
+
+List<GifFrame> _lineFrames(
+  GameNode start,
+  List<GameNode> moves, {
+  String Function(GameNode node)? coachLineFor,
+  bool captionFirst = false,
+}) => [
+  GifFrame(
+    board: start.position.board,
+    duration: moves.isEmpty ? gifEndDuration : gifStartDuration,
+    eval: start.eval,
+  ),
+  for (final (i, node) in moves.indexed)
+    _frameFor(
+      node,
+      isLast: i == moves.length - 1,
+      captioned: captionFirst && i == 0,
+      coachLineFor: coachLineFor,
+    ),
+];
+
 GifFrame _frameFor(
   GameNode node, {
   required bool isLast,
+  bool captioned = false,
   String Function(GameNode node)? coachLineFor,
 }) {
   final played = node.move;
@@ -194,7 +214,9 @@ GifFrame _frameFor(
       !node.isBook && (classification?.isTurningPoint ?? false);
   var duration = turningPoint ? gifKeyMoveDuration : gifMoveDuration;
   if (isLast) duration = gifEndDuration;
-  final coachLine = (turningPoint || isLast) ? coachLineFor?.call(node) : null;
+  final coachLine = (turningPoint || isLast || captioned)
+      ? coachLineFor?.call(node)
+      : null;
   if (coachLine != null) duration = gifCaptionDuration;
   return GifFrame(
     board: node.position.board,
@@ -212,11 +234,13 @@ GifFrame _frameFor(
   );
 }
 
-/// "3. Nf3" for White, "3… Nf6" for Black.
+/// "3. Nf3" for White, "3… Nf6" for Black. Numbered by the position's own
+/// move counter, so a line set up with Black to move counts right.
 String? moveLabelOf(GameNode node) {
   final san = node.san;
-  if (san == null) return null;
-  final number = (node.ply + 1) ~/ 2;
+  final parent = node.parent;
+  if (san == null || parent == null) return null;
+  final number = parent.position.fullmoves;
   return node.sideThatMoved == Side.white ? '$number. $san' : '$number… $san';
 }
 

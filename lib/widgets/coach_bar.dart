@@ -246,7 +246,12 @@ class CoachBar extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           if (better != null) label('Best: $better', theme.colorScheme.primary),
-          if (reply != null) label('Reply: $reply', theme.colorScheme.tertiary),
+          // Nothing has been played at the start, so it is no reply.
+          if (reply != null)
+            label(
+              node.isRoot ? 'Best: $reply' : 'Reply: $reply',
+              theme.colorScheme.tertiary,
+            ),
         ],
       ),
     );

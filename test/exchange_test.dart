@@ -26,6 +26,29 @@ Position _afterSans(List<String> sans) {
 
 void main() {
   group('staticExchange', () {
+    test('a piece pinned to its king takes only along the pin line', () {
+      // The bishop on g7 is pinned by the queen on g3: the rook on h6 is
+      // safe. With the queen gone it hangs.
+      const fen =
+          'r2q1rk1/p3ppbp/2p4R/1p1b1P2/n7/1P1P2Q1/P1P3P1/RN2K1N1 b - - 0 1';
+      final board = _position(fen).board;
+      expect(staticExchange(board, Square.h6, Side.black), 0);
+      final unpinned = board.removePieceAt(Square.g3);
+      expect(staticExchange(unpinned, Square.h6, Side.black), 5);
+      // Along the line it may take: a rook pinned on the g-file takes the
+      // pinning queen.
+      final onLine = _position('6k1/8/8/6r1/8/6Q1/8/4K3 b - - 0 1').board;
+      expect(staticExchange(onLine, Square.g3, Side.black), 9);
+    });
+
+    test('a pinned piece still keeps the king from taking back', () {
+      // The rook on f1 is pinned to its king by the rook on d1, but it still
+      // covers f7: Qxf7+ wins the pawn, since the king cannot take back.
+      const fen = '4r1k1/5ppp/p6q/1p3Q2/8/2P4P/1P4P1/3r1R1K w - - 0 28';
+      final board = _position(fen).board;
+      expect(staticExchange(board, Square.f7, Side.white), 1);
+    });
+
     test('an undefended piece is worth its full value', () {
       // A lone black knight on e5; White's pawn on d4 simply takes it.
       final board = _position('4k3/8/8/4n3/3P4/8/8/4K3 w - - 0 1').board;

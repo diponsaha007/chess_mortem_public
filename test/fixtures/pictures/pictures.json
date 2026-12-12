@@ -1,0 +1,22 @@
+[
+ {
+  "file": "cburnett_brown.jpg",
+  "placement": "r2q1rk1/1b2bppp/p2p1n2/1pn1p1B1/4P3/1BN2N1P/PPP2PP1/R2QR1K1",
+  "fromBlack": false
+ },
+ {
+  "file": "merida_blue_endgame_from_black.jpg",
+  "placement": "2k5/3b4/1P1p2p1/N1p2p1p/2P2P1P/5KP1/8/8",
+  "fromBlack": true
+ },
+ {
+  "file": "cburnett_contrast_from_black.jpg",
+  "placement": "r7/ppp1q3/2kp1p2/2b4Q/3nP3/N2P4/PPP3PP/R6K",
+  "fromBlack": true
+ },
+ {
+  "file": "cburnett_brown_marked.jpg",
+  "placement": "r2qk2r/pp1bppbp/2Bp2p1/8/3Nn3/2N3B1/PPP2PPP/R2QK2R",
+  "fromBlack": false
+ }
+]

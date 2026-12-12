@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../appearance/app_theme.dart';
 import '../appearance/appearance_controller.dart';
 import '../puzzles/puzzle_catalog.dart';
 import '../puzzles/puzzle_library.dart';
@@ -261,8 +262,8 @@ class _PuzzleThemesScreenState extends State<PuzzleThemesScreen> {
                 key: useThemesKey,
                 onPressed: all || n > 0 ? () => Navigator.pop(context) : null,
                 style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 52),
-                  textStyle: theme.textTheme.titleMedium?.copyWith(
+                  minimumSize: const Size(0, mainButtonHeight),
+                  textStyle: mainButtonText(theme)?.copyWith(
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),

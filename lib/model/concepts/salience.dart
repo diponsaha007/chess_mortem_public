@@ -54,8 +54,33 @@ Concept chooseConcept(ConceptInput input, [List<Concept>? candidates]) {
       _gainOverPraise(input, found, pick) ??
       _offerOverPraise(input, found, pick) ??
       pick;
-  final reasoned = _reasonForSlip(input, found, chosen) ?? chosen;
+  final explained = _pinnedDefender(input, found, chosen) ?? chosen;
+  final reasoned = _reasonForSlip(input, found, explained) ?? explained;
   return _mateAllowed(input, found, reasoned) ?? reasoned;
+}
+
+/// A piece taken for free because its defender is pinned: the pin is why
+/// it is free, so it is said ("takes the queen, whose defender is pinned").
+Concept? _pinnedDefender(
+  ConceptInput input,
+  List<Concept> found,
+  Concept pick,
+) {
+  if (pick.frame != Frame.does ||
+      (pick.kind != ConceptKind.captureFree &&
+          pick.kind != ConceptKind.winMaterial)) {
+    return null;
+  }
+  for (final c in found) {
+    if (c.frame == Frame.does &&
+        c.kind == ConceptKind.exploitPin &&
+        c.object == pick.object &&
+        c.evidence.startsWith('the defender') &&
+        passesLineTests(input, c, found)) {
+      return c;
+    }
+  }
+  return null;
 }
 
 /// A slip into a forced mate: the mate is the reason, ahead of any piece

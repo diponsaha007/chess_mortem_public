@@ -8,7 +8,6 @@ import '../appearance/app_theme.dart';
 import '../model/game_library.dart';
 import '../model/hint_store.dart';
 import '../model/saved_game.dart';
-import '../widgets/app_bar_parts.dart';
 import '../widgets/game_card_parts.dart';
 import '../widgets/game_row.dart';
 import '../widgets/mini_board.dart';
@@ -20,7 +19,7 @@ const reviewCardKey = ValueKey('libraryReviewCard');
 const moreNewGamesKey = ValueKey('libraryMoreNewGames');
 const newGameHeroKey = ValueKey('libraryNewGameHero');
 
-/// The Games tab: the user's new games, then the saved ones.
+/// The Analyze tab: the user's new games, then the saved ones.
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
     super.key,
@@ -312,7 +311,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             const SizedBox(height: 6),
             Text(
               'Find your games by username, or paste a PGN from any site. '
-              'They are saved and analysed here.',
+              'They are saved and analyzed here.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.outline,
@@ -321,12 +320,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
             const SizedBox(height: 18),
             FilledButton.icon(
               onPressed: widget.onFind,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, mainButtonHeight),
+                textStyle: mainButtonText(theme),
+              ),
               icon: const Icon(Icons.search),
               label: const Text('Find my games'),
             ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
               onPressed: widget.onPaste,
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, mainButtonHeight),
+                textStyle: mainButtonText(theme),
+              ),
               icon: const Icon(Icons.content_paste),
               label: const Text('Paste PGN'),
             ),
@@ -337,33 +344,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 }
 
-/// The logo and the app's name, scrolling with the list.
+/// The tab's title, scrolling with the list, as on the other tabs.
 class _Title extends StatelessWidget {
   const _Title();
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Row(
-        children: [
-          const AppLogo(),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Semantics(
-              header: true,
-              child: Text(
-                'Chess Mortem',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Container(
+    constraints: const BoxConstraints(minHeight: 56),
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    alignment: Alignment.centerLeft,
+    child: Semantics(
+      header: true,
+      child: Text('Analyze', style: Theme.of(context).textTheme.titleLarge),
+    ),
+  );
 }
 
 /// "Today", "Yesterday" or the month, above its games.
@@ -384,7 +378,7 @@ class _DayHeading extends StatelessWidget {
   );
 }
 
-/// The newest new game: its last position large, and Analyse.
+/// The newest new game: its last position large, and Analyze.
 class _NewGameHero extends StatelessWidget {
   const _NewGameHero({
     required this.game,
@@ -466,13 +460,14 @@ class _NewGameHero extends StatelessWidget {
                           child: FilledButton(
                             onPressed: onOpen,
                             style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 48),
+                              minimumSize: const Size(0, mainButtonHeight),
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
                               ),
+                              textStyle: mainButtonText(Theme.of(context)),
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
-                            child: const Text('Analyse', maxLines: 1),
+                            child: const Text('Analyze', maxLines: 1),
                           ),
                         ),
                       ],

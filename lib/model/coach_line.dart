@@ -544,10 +544,10 @@ _Act? _action(_Line l) {
       if (evidence.startsWith('supports ')) {
         return ('support', 'supports', 'supporting', evidence.substring(9));
       }
-      const takes = 'takes the centre square ';
+      const takes = 'takes the center square ';
       if (evidence.startsWith(takes)) {
         final at = evidence.substring(takes.length);
-        return ('occupy', 'occupies', 'occupying', 'the centre on $at');
+        return ('occupy', 'occupies', 'occupying', 'the center on $at');
       }
       const controls = 'now controls ';
       if (evidence.startsWith(controls)) {
@@ -559,7 +559,7 @@ _Act? _action(_Line l) {
                   'and ${squares.last}';
         return ('fight', 'fights', 'fighting', 'for $named');
       }
-      return ('fight', 'fights', 'fighting', 'for the centre');
+      return ('fight', 'fights', 'fighting', 'for the center');
     case ConceptKind.activeSquare:
       return l.concept.evidence.contains('connected')
           ? ('connect', 'connects', 'connecting', 'the rooks')

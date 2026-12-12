@@ -851,7 +851,7 @@ List<Found> _pieces(_Move m, GamePhase phase) {
         kind: ConceptKind.centralControl,
         object: m.to,
         evidence: centre.has(m.to)
-            ? 'takes the centre square ${m.to.name}'
+            ? 'takes the center square ${m.to.name}'
             : 'now controls ${controls.squares.map((s) => s.name).join(', ')}',
       ));
     } else if (supports.isNotEmpty) {

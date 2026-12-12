@@ -234,4 +234,20 @@ class GameTree {
     }
     return nodes;
   }
+
+  /// The moves of the line through [node]: from the start to [node], then on
+  /// along each first reply to the end of its branch. What the board shows
+  /// as one line, and what is shared as one.
+  List<GameNode> lineThrough(GameNode node) {
+    final before = <GameNode>[];
+    for (GameNode? at = node; at != null && at.parent != null; at = at.parent) {
+      before.add(at);
+    }
+    final after = <GameNode>[];
+    for (var at = node; at.children.isNotEmpty;) {
+      at = at.children.first;
+      after.add(at);
+    }
+    return [...before.reversed, ...after];
+  }
 }

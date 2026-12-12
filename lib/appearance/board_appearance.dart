@@ -9,7 +9,7 @@ enum BoardTheme {
   blue('Blue', ChessboardColorScheme.blue),
   green('Green', ChessboardColorScheme.green),
   ic('Ivory', ChessboardColorScheme.ic),
-  grey('Grey', ChessboardColorScheme.grey),
+  grey('Gray', ChessboardColorScheme.grey),
   wood('Wood', ChessboardColorScheme.wood),
   wood2('Light wood', ChessboardColorScheme.wood2),
   wood3('Dark wood', ChessboardColorScheme.wood3),

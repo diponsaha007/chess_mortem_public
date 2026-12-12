@@ -14,6 +14,7 @@ import '../llm/llm_config.dart';
 import '../llm/llm_config_store.dart';
 import '../logging/app_log.dart';
 import '../platform/share_game.dart';
+import '../widgets/app_bar_parts.dart';
 import '../widgets/appearance_picker.dart';
 import '../widgets/info_note.dart';
 import '../widgets/key_help.dart';
@@ -52,7 +53,7 @@ const _depthNote = InfoNote(
   title: 'Search depth',
   body:
       'How far ahead the engine looks. Higher is stronger but slower. '
-      'Applies right away. Raising it analyses saved games again when you '
+      'Applies right away. Raising it analyzes saved games again when you '
       'reopen them.',
 );
 
@@ -65,7 +66,7 @@ const _criticalNote = InfoNote(
 const _engineNote = InfoNote(
   title: 'Engine',
   body:
-      'Select the engine that analyses your games. A change takes effect '
+      'Select the engine that analyzes your games. A change takes effect '
       'when the app is restarted.',
 );
 
@@ -632,10 +633,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ListTile(
         key: licencesButtonKey,
         leading: const Icon(Icons.description_outlined),
-        title: const Text('Licences'),
+        title: const Text('Licenses'),
         onTap: () => showLicensePage(
           context: context,
           applicationName: 'Chess Mortem',
+          applicationIcon: const Padding(
+            padding: EdgeInsets.all(8),
+            child: AppLogo(),
+          ),
           applicationLegalese:
               'Copyright © 2026 Apurba Saha\n'
               'GPL-3.0 or later, with no warranty.',

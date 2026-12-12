@@ -291,14 +291,14 @@ void main() {
       });
     }
 
-    testWidgets('Analyse adds the game and opens it', (tester) async {
+    testWidgets('Analyze adds the game and opens it', (tester) async {
       final library = await pumpLibrary(
         tester,
         lookup: FakeGameLookup({
           _lichess: [_game('Opponent_A')],
         }),
       );
-      await tester.tap(find.text('Analyse'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Analyze'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
 

@@ -14,8 +14,10 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 /**
- * Hands PGNs that arrive from outside to Dart (`lib/platform/incoming_pgn.dart`):
- * text shared from another app, or a .pgn file opened with this one. And the
+ * Hands what arrives from outside to Dart (`lib/platform/incoming_pgn.dart`):
+ * text shared from another app, a .pgn file opened with this one, or a
+ * picture shared to it (copied to the cache, its path sent as
+ * `{"picture": path}`; an empty path when it could not be read). And the
  * other way: a game shared from the app (`lib/platform/share_game.dart`), as
  * text or as a file from the cache's shared folder.
  *
@@ -26,7 +28,7 @@ class MainActivity : FlutterActivity() {
     private var shareChannel: MethodChannel? = null
 
     /** What the app was launched with, until Dart asks for it. */
-    private var pending: String? = null
+    private var pending: Any? = null
 
     /**
      * The process's one engine, made on first use and kept in
@@ -142,13 +144,14 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         // Not on a rotation or a restore: the same intent would arrive twice.
         if (savedInstanceState != null) return
-        val text = textOf(intent) ?: return
+        if (receivePicture(intent)) return
+        val incoming = incomingOf(intent) ?: return
         // A new engine starts Dart only in onStart, and Dart then asks for
-        // the text. A reused one asked when it started, so it is told.
+        // it. A reused one asked when it started, so it is told.
         if (flutterEngine?.dartExecutor?.isExecutingDart == true) {
-            deliver(text)
+            deliver(incoming)
         } else {
-            pending = text
+            pending = incoming
         }
     }
 
@@ -156,29 +159,30 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        deliver(textOf(intent) ?: return)
+        if (receivePicture(intent)) return
+        deliver(incomingOf(intent) ?: return)
     }
 
-    /** Hands [text] to a running Dart. */
-    private fun deliver(text: String) {
+    /** Hands [incoming] (text, or a picture's path) to a running Dart. */
+    private fun deliver(incoming: Any) {
         val dart = channel
         if (dart == null) {
-            pending = text
+            pending = incoming
             return
         }
-        // Dart may not be listening yet (a share during startup): keep the
-        // text for its first takePending instead of dropping it.
-        dart.invokeMethod("incoming", text, object : MethodChannel.Result {
+        // Dart may not be listening yet (a share during startup): keep it
+        // for its first takePending instead of dropping it.
+        dart.invokeMethod("incoming", incoming, object : MethodChannel.Result {
             override fun success(result: Any?) {}
             override fun error(code: String, message: String?, details: Any?) {}
             override fun notImplemented() {
-                pending = text
+                pending = incoming
             }
         })
     }
 
-    /** The text an intent carries, or null when it carries none we read. */
-    private fun textOf(intent: Intent?): String? {
+    /** The text an intent carries; null when it carries none we read. */
+    private fun incomingOf(intent: Intent?): Any? {
         if (intent == null) return null
         return when (intent.action) {
             Intent.ACTION_SEND ->
@@ -186,6 +190,59 @@ class MainActivity : FlutterActivity() {
                     ?: read(streamOf(intent))
             Intent.ACTION_VIEW -> read(intent.data)
             else -> null
+        }
+    }
+
+    /**
+     * A shared picture: copied off the main thread (a picture still in the
+     * cloud can take a while), then handed to Dart as `{"picture": path}`,
+     * the path empty when it could not be copied. False when [intent] holds
+     * no picture.
+     */
+    private fun receivePicture(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_SEND) return false
+        if (intent.type?.startsWith("image/") != true) return false
+        val uri = streamOf(intent)
+        Thread {
+            val path = copyPicture(uri) ?: ""
+            runOnUiThread { deliver(mapOf("picture" to path)) }
+        }.start()
+        return true
+    }
+
+    /**
+     * Copies a shared picture to the cache's `incoming/` folder, one file per
+     * share, where Dart reads it and deletes it. Null when it cannot be read
+     * or is larger than [MAX_PICTURE_BYTES].
+     */
+    private fun copyPicture(uri: Uri?): String? {
+        if (uri == null) return null
+        val folder = File(cacheDir, "incoming")
+        val file = File(folder, "picture-${System.nanoTime()}")
+        return try {
+            folder.mkdirs()
+            var size = 0L
+            contentResolver.openInputStream(uri)?.use { input ->
+                file.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        size += read
+                        if (size > MAX_PICTURE_BYTES) break
+                        output.write(buffer, 0, read)
+                    }
+                }
+            } ?: return null
+            if (size > MAX_PICTURE_BYTES) {
+                file.delete()
+                null
+            } else {
+                file.path
+            }
+        } catch (e: Exception) {
+            file.delete()
+            null
         }
     }
 
@@ -217,5 +274,6 @@ class MainActivity : FlutterActivity() {
         const val SHARE_CHANNEL = "chess_mortem/share"
         const val ENGINE_ID = "main"
         const val MAX_BYTES = 512 * 1024
+        const val MAX_PICTURE_BYTES = 20L * 1024 * 1024
     }
 }

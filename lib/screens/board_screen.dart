@@ -25,7 +25,6 @@ import '../model/sides.dart';
 import '../platform/share_game.dart';
 import '../share/annotated_pgn.dart';
 import '../share/game_gif.dart';
-import '../widgets/app_bar_parts.dart';
 import '../widgets/coach_bar.dart';
 import '../widgets/eval_bar.dart';
 import '../widgets/explanation_sheet.dart';
@@ -33,7 +32,9 @@ import '../widgets/material_bar.dart';
 import '../widgets/move_list.dart';
 import '../widgets/play_store.dart';
 import '../widgets/share_sheet.dart';
+import '../vision/picture_reader.dart';
 import 'app_routes.dart';
+import 'picture_import.dart';
 import 'puzzle_screen.dart';
 import 'summary_screen.dart';
 
@@ -41,6 +42,8 @@ import 'summary_screen.dart';
 /// the strips and coach bar.
 const boardVerdictBadgeKey = ValueKey('boardVerdictBadge');
 const boardReactionEmojiKey = ValueKey('boardReactionEmoji');
+const boardFromPictureKey = ValueKey('boardFromPicture');
+const editPositionKey = ValueKey('editPosition');
 
 MoveExplainer _openAiExplainer(LlmCredential credential) =>
     OpenAiCompatExplainer(credential: credential);
@@ -55,6 +58,8 @@ class BoardScreen extends StatefulWidget {
     this.explainerFactory = _openAiExplainer,
     this.sharer,
     this.cacheDirectory = getTemporaryDirectory,
+    this.pickPicture = pickPictureFromPhone,
+    this.readPicture = PictureReading.start,
   });
 
   final AnalysisSession session;
@@ -68,6 +73,10 @@ class BoardScreen extends StatefulWidget {
 
   /// Where a shared GIF is written; injectable for tests.
   final Future<Directory> Function() cacheDirectory;
+
+  /// The free board's picture source and reader; injectable for tests.
+  final PicturePicker pickPicture;
+  final PictureReaderFn readPicture;
 
   @override
   State<BoardScreen> createState() => _BoardScreenState();
@@ -429,8 +438,8 @@ class _BoardScreenState extends State<BoardScreen> {
       builder: (context) => AlertDialog(
         title: const Text('No API key'),
         content: const Text(
-          'Detailed explanations come from an AI model. Set up a free key. '
-          'Settings shows you how.',
+          'Detailed explanations come from an AI model. Set up a free key '
+          'in Settings.',
         ),
         actions: [
           TextButton(
@@ -536,6 +545,7 @@ class _BoardScreenState extends State<BoardScreen> {
   /// Asks PGN or GIF where a file can be shared; elsewhere sends the PGN.
   Future<void> _share() async {
     final sharer = widget.sharer ?? GameSharer();
+    if (session.isFreeBoard) return _shareLine(sharer);
     if (!sharer.sharesFiles) return _sharePgn(sharer);
     final format = await showShareFormatSheet(
       context,
@@ -550,6 +560,32 @@ class _BoardScreenState extends State<BoardScreen> {
       case ShareFormat.gif:
         await _shareGif(sharer);
       case null:
+        return;
+    }
+  }
+
+  /// The free board shares the line on the board, the one the move strips
+  /// show: from the set-up position through the move on screen to the end of
+  /// its branch, so a Show's refutation goes with the move it answers.
+  Future<void> _shareLine(GameSharer sharer) async {
+    final moves = session.tree.lineThrough(session.current);
+    final analysed = moves.every((node) => node.classification != null);
+    if (!sharer.sharesFiles) {
+      if (moves.isEmpty || !analysed) return;
+      return _shareAnnotatedPgn(sharer, moves: moves);
+    }
+    final format = await showShareFormatSheet(
+      context,
+      analysed: analysed,
+      line: true,
+      hasMoves: moves.isNotEmpty,
+    );
+    switch (format) {
+      case ShareFormat.annotatedPgn:
+        await _shareAnnotatedPgn(sharer, moves: moves);
+      case ShareFormat.gif:
+        await _shareGif(sharer, moves: moves);
+      case ShareFormat.pgn || null:
         return;
     }
   }
@@ -574,11 +610,15 @@ class _BoardScreenState extends State<BoardScreen> {
     ).showSnackBar(const SnackBar(content: Text('PGN copied')));
   }
 
-  /// Shares the mainline with its evals, verdicts, coach lines and better
-  /// lines, for any chess program to read.
-  Future<void> _shareAnnotatedPgn(GameSharer sharer) async {
+  /// Shares the mainline, or the line [moves], with its evals, verdicts,
+  /// coach lines and better lines, for any chess program to read.
+  Future<void> _shareAnnotatedPgn(
+    GameSharer sharer, {
+    List<GameNode>? moves,
+  }) async {
     final pgn = annotatedPgn(
       session.tree,
+      moves: moves,
       // Read by someone else: sides by colour, not "You".
       coachLineFor: (node) => session.coachLineFor(node, neutral: true),
       appLink: playStoreWebUrl,
@@ -586,16 +626,27 @@ class _BoardScreenState extends State<BoardScreen> {
     await sharer.share(pgn, subject: _shareSubject);
   }
 
-  /// Renders the mainline as a GIF behind a progress dialog, then shares the
-  /// file. Closing the dialog cancels.
-  Future<void> _shareGif(GameSharer sharer) async {
-    final export = GameGifExport(
-      session.tree,
-      orientation: _orientation,
-      appearance: AppearanceScope.of(context),
-      // Read by someone else: sides by colour, not "You".
-      coachLineFor: (node) => session.coachLineFor(node, neutral: true),
-    );
+  /// Renders the mainline, or the line [moves], as a GIF behind a progress
+  /// dialog, then shares the file. Closing the dialog cancels.
+  Future<void> _shareGif(GameSharer sharer, {List<GameNode>? moves}) async {
+    // Read by someone else: sides by colour, not "You".
+    String coachLineFor(GameNode node) =>
+        session.coachLineFor(node, neutral: true);
+    final appearance = AppearanceScope.of(context);
+    final export = moves == null
+        ? GameGifExport(
+            session.tree,
+            orientation: _orientation,
+            appearance: appearance,
+            coachLineFor: coachLineFor,
+          )
+        : GameGifExport.line(
+            session.tree,
+            moves,
+            orientation: _orientation,
+            appearance: appearance,
+            coachLineFor: coachLineFor,
+          );
     final navigator = Navigator.of(context);
     var dialogOpen = true;
     unawaited(
@@ -617,7 +668,12 @@ class _BoardScreenState extends State<BoardScreen> {
       if (bytes == null || !mounted) return;
       final file = await writeSharedFile(
         await widget.cacheDirectory(),
-        gifFileName(session.tree.header('White'), session.tree.header('Black')),
+        moves == null
+            ? gifFileName(
+                session.tree.header('White'),
+                session.tree.header('Black'),
+              )
+            : 'chess-line.gif',
         bytes,
       );
       final shown = await sharer.shareFile(
@@ -635,6 +691,30 @@ class _BoardScreenState extends State<BoardScreen> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(failure)));
+  }
+
+  /// Clears the free board back to the start position.
+  void _newBoard() {
+    Haptics.step();
+    unawaited(session.loadPosition(Chess.initial.fen));
+  }
+
+  /// Picks a picture and reads its board onto the free board.
+  Future<void> _boardFromPicture() async {
+    final Uint8List? bytes;
+    try {
+      bytes = await widget.pickPicture();
+    } catch (e) {
+      AppLog.instance.error('picture', 'picker failed: $e');
+      return;
+    }
+    if (bytes == null || !mounted) return;
+    await openPictureOnBoard(
+      context,
+      bytes: bytes,
+      board: session,
+      read: widget.readPicture,
+    );
   }
 
   void _openSummary() {
@@ -661,8 +741,17 @@ class _BoardScreenState extends State<BoardScreen> {
   Widget _scaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: AppTitle(
-          trailing: [
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                session.isFreeBoard ? 'Board' : 'Analyze',
+                maxLines: 1,
+                overflow: TextOverflow.fade,
+                softWrap: false,
+              ),
+            ),
             if (session.isAnalyzing) ...[
               const SizedBox(width: 10),
               const SizedBox(
@@ -670,30 +759,63 @@ class _BoardScreenState extends State<BoardScreen> {
                 height: 16,
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
-              const SizedBox(width: 6),
-              Text(
-                '${session.analyzedMoves}/${session.totalMoves}',
-                style: Theme.of(context).textTheme.labelMedium,
-              ),
+              // A free board's lines are short: the spinner says enough.
+              if (!session.isFreeBoard) ...[
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '${session.analyzedMoves}/${session.totalMoves}',
+                    style: Theme.of(context).textTheme.labelMedium,
+                    maxLines: 1,
+                    overflow: TextOverflow.fade,
+                    softWrap: false,
+                  ),
+                ),
+              ],
             ],
           ],
         ),
-        // Three icons: more overflows a narrow phone.
+        // Four icons at most: more would overflow a narrow phone.
         actions: [
           IconButton(
             icon: const Icon(Icons.swap_vert),
             tooltip: 'Flip board',
             onPressed: _flipBoard,
           ),
-          IconButton(
-            icon: const Icon(Icons.assessment_outlined),
-            tooltip: 'Game summary',
-            onPressed: _openSummary,
-          ),
-          AppMenu(
-            onShare: session.pgn == null ? null : () => unawaited(_share()),
-            onSettings: () => unawaited(_openSettings()),
-          ),
+          // A free board has no game to sum up or share; it is set up
+          // instead.
+          if (session.isFreeBoard) ...[
+            IconButton(
+              key: boardFromPictureKey,
+              icon: const Icon(Icons.add_photo_alternate_outlined),
+              tooltip: 'Board from a picture',
+              onPressed: () => unawaited(_boardFromPicture()),
+            ),
+            IconButton(
+              key: editPositionKey,
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: 'Edit position',
+              onPressed: () => unawaited(editPosition(context, board: session)),
+            ),
+          ] else
+            IconButton(
+              icon: const Icon(Icons.assessment_outlined),
+              tooltip: 'Game summary',
+              onPressed: _openSummary,
+            ),
+          if (session.pgn != null)
+            IconButton(
+              icon: const Icon(Icons.share_outlined),
+              tooltip: 'Share',
+              onPressed: () => unawaited(_share()),
+            ),
+          // The free board sits under the tabs, whose bar has Settings.
+          if (!session.isFreeBoard)
+            IconButton(
+              icon: const Icon(Icons.settings_outlined),
+              tooltip: 'Settings',
+              onPressed: () => unawaited(_openSettings()),
+            ),
         ],
       ),
       // Android draws the nav bar over the app; keep the board clear of it.
@@ -803,10 +925,13 @@ class _BoardScreenState extends State<BoardScreen> {
       overflow: TextOverflow.ellipsis,
     ),
     actions: [
-      TextButton(
-        onPressed: () => unawaited(Navigator.of(context).maybePop()),
-        child: const Text('Back to games'),
-      ),
+      if (session.isFreeBoard)
+        TextButton(onPressed: _newBoard, child: const Text('New board'))
+      else
+        TextButton(
+          onPressed: () => unawaited(Navigator.of(context).maybePop()),
+          child: const Text('Back to games'),
+        ),
     ],
   );
 

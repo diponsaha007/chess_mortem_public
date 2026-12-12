@@ -36,13 +36,29 @@ const engineStartFailedMessage =
 class AnalysisSession extends ChangeNotifier {
   AnalysisSession({
     required this.engine,
-    this.searchDepth = 15,
-    this.ranksAlternatives = true,
+    int searchDepth = 15,
+    bool ranksAlternatives = true,
     this.book = const OpeningBook.empty(),
-    this.playerNames = const [],
+    List<String> playerNames = const [],
     this.store,
     this.puzzles,
-  });
+  }) : _playerNames = playerNames,
+       _searchDepth = searchDepth,
+       _ranksAlternatives = ranksAlternatives,
+       _settingsFrom = null;
+
+  /// The free board's session: [main]'s engine, book and settings, and
+  /// nothing saved. Searches queue on the one engine, and the engine stays
+  /// [main]'s to dispose.
+  AnalysisSession.freeBoard(AnalysisSession main)
+    : engine = main.engine,
+      book = main.book,
+      _playerNames = const [],
+      store = null,
+      puzzles = null,
+      _searchDepth = main.searchDepth,
+      _ranksAlternatives = main.ranksAlternatives,
+      _settingsFrom = main;
 
   final ChessEngine engine;
 
@@ -51,11 +67,32 @@ class AnalysisSession extends ChangeNotifier {
 
   /// Where a game's analysis is kept between runs; null keeps nothing.
   final AnalysisStore? store;
-  int searchDepth;
+
+  /// The session whose settings this one reads ([AnalysisSession.freeBoard]),
+  /// so a change in Settings reaches both.
+  final AnalysisSession? _settingsFrom;
+
+  int get searchDepth => _settingsFrom?.searchDepth ?? _searchDepth;
+  set searchDepth(int depth) {
+    final from = _settingsFrom;
+    from == null ? _searchDepth = depth : from.searchDepth = depth;
+  }
+
+  int _searchDepth;
 
   /// Search the runner-up for Best moves, so Brilliant and Great can be
   /// awarded. Affects moves classified from now on.
-  bool ranksAlternatives;
+  bool get ranksAlternatives =>
+      _settingsFrom?.ranksAlternatives ?? _ranksAlternatives;
+  set ranksAlternatives(bool on) {
+    final from = _settingsFrom;
+    from == null ? _ranksAlternatives = on : from.ranksAlternatives = on;
+  }
+
+  bool _ranksAlternatives;
+
+  /// The free board: a position with no game around it, nothing saved.
+  bool get isFreeBoard => _settingsFrom != null;
 
   final OpeningBook book;
 
@@ -102,7 +139,13 @@ class AnalysisSession extends ChangeNotifier {
   GameResult? get result => GameResult.parse(tree.header('Result'));
 
   /// The names the user plays under, as they appear in their PGNs.
-  List<String> playerNames;
+  List<String> get playerNames => _settingsFrom?.playerNames ?? _playerNames;
+  set playerNames(List<String> names) {
+    final from = _settingsFrom;
+    from == null ? _playerNames = names : from.playerNames = names;
+  }
+
+  List<String> _playerNames;
 
   /// Which side the user played in this game. Never derived from board
   /// orientation.
@@ -346,7 +389,7 @@ class AnalysisSession extends ChangeNotifier {
     final clock = Stopwatch()..start();
     AppLog.instance.info(
       'analysis',
-      'analysing $totalMoves moves at depth $searchDepth',
+      'analyzing $totalMoves moves at depth $searchDepth',
     );
 
     try {
@@ -372,7 +415,7 @@ class AnalysisSession extends ChangeNotifier {
       }
       AppLog.instance.info(
         'analysis',
-        'analysed $totalMoves moves in ${formatDuration(clock.elapsed)}',
+        'analyzed $totalMoves moves in ${formatDuration(clock.elapsed)}',
       );
       unawaited(_buildPuzzles(generation));
     } catch (e) {
@@ -764,9 +807,14 @@ class AnalysisSession extends ChangeNotifier {
     }
   }
 
+  /// Puts [fen] on the board with no moves, and evaluates it.
+  Future<void> loadPosition(String fen) =>
+      loadPgn('[SetUp "1"]\n[FEN "$fen"]\n\n*');
+
   @override
   void dispose() {
-    engine.dispose();
+    // A free board borrows its engine.
+    if (_settingsFrom == null) engine.dispose();
     super.dispose();
   }
 }

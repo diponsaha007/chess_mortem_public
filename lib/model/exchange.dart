@@ -14,6 +14,7 @@ import 'material_balance.dart';
 /// Each side takes with its cheapest attacker and may stop at any point.
 /// Captured pieces leave the occupancy mask, so x-rays join the sequence. A
 /// king only captures as the last attacker; promotions are scored as pawns.
+/// A piece pinned to its own king only takes along the pin line.
 int staticExchange(Board board, Square square, Side attacker) {
   final victim = board.pieceAt(square);
   if (victim == null || victim.color == attacker) return 0;
@@ -35,9 +36,16 @@ int _see(
 
   final remaining = occupied.withoutSquare(from);
   final capturing = board.pieceAt(from)!;
-  // The king may not capture into a square that is still covered.
+  // The king may not capture into a square that is still covered, and a
+  // pinned piece still covers it.
   if (capturing.role == Role.king &&
-      _attackersOn(board, square, side.opposite, remaining).isNotEmpty) {
+      _attackersOn(
+        board,
+        square,
+        side.opposite,
+        remaining,
+        pins: false,
+      ).isNotEmpty) {
     return 0;
   }
 
@@ -147,5 +155,29 @@ SquareSet _attackersOn(
   Board board,
   Square square,
   Side side,
-  SquareSet occupied,
-) => board.attacksTo(square, side, occupied: occupied).intersect(occupied);
+  SquareSet occupied, {
+  bool pins = true,
+}) {
+  var attackers = board
+      .attacksTo(square, side, occupied: occupied)
+      .intersect(occupied);
+  // A piece pinned to its own king may only take along the pin line.
+  final king = board.kingOf(side);
+  if (!pins || king == null || !occupied.has(king)) return attackers;
+  final snipers = rookAttacks(king, SquareSet.empty)
+      .intersect(board.rooksAndQueens)
+      .union(
+        bishopAttacks(king, SquareSet.empty).intersect(board.bishopsAndQueens),
+      )
+      .intersect(board.bySide(side.opposite))
+      .intersect(occupied);
+  for (final sniper in snipers.squares) {
+    final blockers = between(king, sniper).intersect(occupied);
+    if (blockers.isEmpty || blockers.moreThanOne) continue;
+    final pinned = blockers.first!;
+    if (attackers.has(pinned) && !ray(king, sniper).has(square)) {
+      attackers = attackers.withoutSquare(pinned);
+    }
+  }
+  return attackers;
+}

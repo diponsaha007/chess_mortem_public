@@ -17,12 +17,16 @@ const _keptHeaders = ['WhiteElo', 'BlackElo', 'TimeControl', 'SetUp', 'FEN'];
 ///
 /// Only the mainline is written: what-if moves are the user's own scratch
 /// work, and the PGN's own variations would read as the app's.
+///
+/// With [moves], that line instead of the mainline (one line of a set-up
+/// position), closed without accuracies: they say nothing about a few moves.
 String annotatedPgn(
   GameTree tree, {
   required String Function(GameNode node) coachLineFor,
   String? appLink,
+  List<GameNode>? moves,
 }) {
-  final mainline = tree.mainline;
+  final mainline = moves ?? tree.mainline;
   final root = PgnNode<PgnNodeData>();
   var parent = root;
   String? lastOpening;
@@ -49,7 +53,8 @@ String annotatedPgn(
     }
     final comments = [
       _comment(text.join(' '), node),
-      if (i == mainline.length - 1) _closing(tree, appLink),
+      if (i == mainline.length - 1)
+        _closing(tree, appLink, withAccuracy: moves == null),
     ].whereType<String>().toList();
 
     final child = PgnChildNode(
@@ -128,9 +133,9 @@ String? _comment(String text, GameNode node) {
 }
 
 /// The players' accuracy, as the summary scores it, then the app's name.
-String _closing(GameTree tree, String? appLink) {
+String _closing(GameTree tree, String? appLink, {required bool withAccuracy}) {
   final parts = <String>[];
-  for (final side in Side.values) {
+  for (final side in withAccuracy ? Side.values : const <Side>[]) {
     final accuracy = gameAccuracy(
       accuracySamples(root: tree.root, mainline: tree.mainline, mover: side),
     );
@@ -140,8 +145,8 @@ String _closing(GameTree tree, String? appLink) {
   }
   final accuracy = parts.isEmpty ? '' : 'Accuracy: ${parts.join(', ')}. ';
   final credit = appLink == null
-      ? 'Analysed with Chess Mortem.'
-      : 'Analysed with Chess Mortem: $appLink';
+      ? 'Analyzed with Chess Mortem.'
+      : 'Analyzed with Chess Mortem: $appLink';
   return '$accuracy$credit';
 }
 

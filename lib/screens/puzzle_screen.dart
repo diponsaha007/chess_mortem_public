@@ -347,7 +347,15 @@ class _PuzzleScreenState extends State<PuzzleScreen> {
   double get _statusHeight => _scaled(48) + 4;
   double get _themesHeight => _scaled(20) + 12;
   double get _panelHeight =>
-      8 + _stepsHeight + 16 + _statusHeight + 8 + _themesHeight + 8 + 52 + 12;
+      8 +
+      _stepsHeight +
+      16 +
+      _statusHeight +
+      8 +
+      _themesHeight +
+      8 +
+      mainButtonHeight +
+      12;
 
   @override
   Widget build(BuildContext context) {
@@ -478,7 +486,10 @@ class _PuzzleScreenState extends State<PuzzleScreen> {
           const SizedBox(height: 8),
           _themes(theme),
           const Spacer(),
-          SizedBox(height: 52, child: Row(children: _actions(theme))),
+          SizedBox(
+            height: mainButtonHeight,
+            child: Row(children: _actions(theme)),
+          ),
         ],
       ),
     );
@@ -839,8 +850,8 @@ class _PuzzleScreenState extends State<PuzzleScreen> {
   }
 
   List<Widget> _actions(ThemeData theme) {
-    const size = Size(0, 52);
-    final text = theme.textTheme.titleMedium?.copyWith(letterSpacing: 0);
+    const size = Size(0, mainButtonHeight);
+    final text = mainButtonText(theme);
     final phase = _run.phase;
     final scheme = theme.colorScheme;
     Widget solution({required bool enabled}) => Expanded(
@@ -928,7 +939,7 @@ class _PuzzleScreenState extends State<PuzzleScreen> {
             tooltip: 'Retry',
             onPressed: _retry,
             style: IconButton.styleFrom(
-              fixedSize: const Size.square(52),
+              fixedSize: const Size.square(mainButtonHeight),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(buttonRadius),
               ),

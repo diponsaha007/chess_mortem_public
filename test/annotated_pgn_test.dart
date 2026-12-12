@@ -71,7 +71,7 @@ void main() {
       '4. Qxf7# { Line for Qxf7#. } '
       '{ Accuracy: White ${_accuracy(Side.white)}, '
       'Black ${_accuracy(Side.black)}. '
-      'Analysed with Chess Mortem: https://example.org/app } 1-0\n',
+      'Analyzed with Chess Mortem: https://example.org/app } 1-0\n',
     );
   });
 

@@ -96,6 +96,32 @@ void main() {
     expect(say(null), 'White takes back on d5.');
   });
 
+  test('a piece attacked only by a pinned piece is not threatened', () {
+    // The bishop on g7 is pinned to its king by the queen on g3, so the
+    // rook on h6 is safe: nothing may call it threatened or hanging.
+    const pinned =
+        'r2q1rk1/p3ppbp/2p4R/1p1b1P2/n7/3P2Q1/PPP3P1/RN2K1N1 w - - 0 1';
+    final input = _input(
+      pinned,
+      'b3',
+      verdict: Classification.inaccuracy,
+      betterUci: ['g1e2'],
+      replyUci: ['d8b8'],
+    );
+    expect(
+      detectConcepts(
+        input,
+      ).where((c) => c.object == Square.h6).map((c) => c.kind),
+      isNot(
+        anyOf(
+          contains(ConceptKind.ignoredThreat),
+          contains(ConceptKind.hangingPiece),
+          contains(ConceptKind.defendHanging),
+        ),
+      ),
+    );
+  });
+
   test('an ignored threat: on purpose, or a fault', () {
     const fischer =
         'r3r1k1/pp3pbp/1qp3p1/2B5/2BP2b1/Q1n2N2/P4PPP/3R1K1R b - - 3 17';
@@ -518,7 +544,7 @@ void main() {
       );
       expect(
         conceptLine(input, userSide: Side.white),
-        contains('the centre on e4'),
+        contains('the center on e4'),
       );
     });
 

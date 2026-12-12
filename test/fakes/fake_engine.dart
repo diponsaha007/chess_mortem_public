@@ -48,6 +48,9 @@ class FakeEngine implements ChessEngine {
     return runnerUpsByFen[fen];
   }
 
+  /// How many times [dispose] was called.
+  int disposeCount = 0;
+
   @override
-  Future<void> dispose() async {}
+  Future<void> dispose() async => disposeCount++;
 }

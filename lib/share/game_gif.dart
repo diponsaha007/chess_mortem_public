@@ -10,8 +10,9 @@ import 'gif_frames.dart';
 import 'gif_painter.dart';
 import 'gif_writer.dart';
 
-/// Renders a game's mainline, with its analysis, as an animated GIF.
-/// [progress] counts the frames done out of [total]; [cancel] stops it.
+/// Renders a game's mainline, or one line of it, with its analysis, as an
+/// animated GIF. [progress] counts the frames done out of [total]; [cancel]
+/// stops it.
 class GameGifExport {
   GameGifExport(
     this.tree, {
@@ -19,6 +20,15 @@ class GameGifExport {
     required this.appearance,
     String Function(GameNode node)? coachLineFor,
   }) : frames = gifFramesFor(tree, coachLineFor: coachLineFor);
+
+  /// [moves] from the tree's start, without the game's summary card.
+  GameGifExport.line(
+    this.tree,
+    List<GameNode> moves, {
+    required this.orientation,
+    required this.appearance,
+    String Function(GameNode node)? coachLineFor,
+  }) : frames = gifFramesForLine(tree.root, moves, coachLineFor: coachLineFor);
 
   final GameTree tree;
 

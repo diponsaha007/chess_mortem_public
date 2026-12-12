@@ -109,14 +109,18 @@ class GameRow extends StatelessWidget {
             ),
             if (text.outcome case final outcome?) ...[
               const SizedBox(width: 12),
-              // "White won" goes on two lines where the names need the room.
+              // One line on every row: the names wrap instead, and on a
+              // very narrow phone the words get smaller.
               ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 76),
-                child: Text(
-                  outcome,
-                  textAlign: TextAlign.end,
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: text.outcomeColor(theme.colorScheme),
+                constraints: const BoxConstraints(maxWidth: 96),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    outcome,
+                    maxLines: 1,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: text.outcomeColor(theme.colorScheme),
+                    ),
                   ),
                 ),
               ),
@@ -129,8 +133,9 @@ class GameRow extends StatelessWidget {
   }
 }
 
-/// Both players, White above Black, the user's own name dimmed. A long name
-/// wraps, so it is never cut.
+/// Both players, White above Black, the user's own name dimmed. Each is one
+/// line: a long name ends in an ellipsis, so every row is the same height
+/// (the board and the summary show it whole).
 class GamePlayerNames extends StatelessWidget {
   const GamePlayerNames({super.key, required this.text});
 
@@ -149,28 +154,20 @@ class GamePlayerNames extends StatelessWidget {
       children: [
         for (final player in text.players)
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            // The rating sits on the name's baseline, after the name.
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
             children: [
-              // Beside the first line of a name that wraps.
               SizedBox(
                 height: line,
                 child: Center(child: SideDot(side: player.side)),
               ),
               const SizedBox(width: 8),
               Flexible(
-                child: Text.rich(
-                  TextSpan(
-                    text: player.name,
-                    children: [
-                      if (player.elo case final elo?)
-                        TextSpan(
-                          text: '  $elo',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.outline,
-                          ),
-                        ),
-                    ],
-                  ),
+                child: Text(
+                  player.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodyLarge?.copyWith(
                     fontSize: fontSize,
                     height: lineRatio,
@@ -180,6 +177,15 @@ class GamePlayerNames extends StatelessWidget {
                   ),
                 ),
               ),
+              if (player.elo case final elo?) ...[
+                const SizedBox(width: 6),
+                Text(
+                  elo,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.outline,
+                  ),
+                ),
+              ],
             ],
           ),
       ],

@@ -200,7 +200,7 @@ class _PuzzlesScreenState extends State<PuzzlesScreen> {
       return const [
         _Card(
           child: _Message(
-            'None yet. Analyse one of your games and its mistakes become '
+            'None yet. Analyze one of your games and its mistakes become '
             'puzzles here.',
           ),
         ),
@@ -640,9 +640,9 @@ class _SolveButton extends StatelessWidget {
     key: puzzleSolveKey,
     onPressed: onPressed,
     style: FilledButton.styleFrom(
-      minimumSize: Size(minWidth, 48),
+      minimumSize: Size(minWidth, mainButtonHeight),
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      textStyle: Theme.of(context).textTheme.titleMedium,
+      textStyle: mainButtonText(Theme.of(context)),
     ),
     child: const Text('Solve', maxLines: 1),
   );

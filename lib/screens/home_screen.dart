@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io' show File;
 
+import 'package:dartchess/dartchess.dart' show Chess;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -15,22 +17,24 @@ import '../model/game_library.dart';
 import '../model/hint_store.dart';
 import '../model/saved_game.dart';
 import '../platform/incoming_pgn.dart';
+import '../vision/picture_reader.dart';
 import '../widgets/key_help.dart';
 import '../widgets/play_store.dart';
 import 'app_routes.dart';
 import 'board_screen.dart';
 import 'library_screen.dart';
+import 'picture_import.dart';
 import 'puzzles_screen.dart';
 
-enum HomeTab { games, puzzles, settings }
+enum HomeTab { analyze, board, puzzles, settings }
 
 const addGameKey = ValueKey('libraryAddGame');
 const findGamesTileKey = ValueKey('libraryFindGames');
 const pasteTileKey = ValueKey('libraryPaste');
 ValueKey<HomeTab> homeTabKey(HomeTab tab) => ValueKey(tab);
 
-/// The app's home: Games, Puzzles and Settings as tabs. It owns what every
-/// tab shares, above all opening a game.
+/// The app's home: Analyze, Board, Puzzles and Settings as tabs. It owns what
+/// every tab shares, above all opening a game.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
@@ -42,6 +46,8 @@ class HomeScreen extends StatefulWidget {
     this.lookup,
     this.seenStore = const SeenStore(),
     this.launchLink = launchInBrowser,
+    this.pickPicture = pickPictureFromPhone,
+    this.readPicture = PictureReading.start,
   });
 
   final AnalysisSession session;
@@ -61,6 +67,10 @@ class HomeScreen extends StatefulWidget {
   /// Opens the Play listing; injectable for tests.
   final LinkLauncher launchLink;
 
+  /// The Board tab's picture source and reader; injectable for tests.
+  final PicturePicker pickPicture;
+  final PictureReaderFn readPicture;
+
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
@@ -69,11 +79,11 @@ class _HomeScreenState extends State<HomeScreen> {
   AnalysisSession get session => widget.session;
   GameLibrary get library => widget.library;
 
-  HomeTab _tab = HomeTab.games;
+  HomeTab _tab = HomeTab.analyze;
 
   /// Tabs opened so far. A tab is built on its first visit and then kept, so
   /// its scroll position, and an engine download in Settings, survive.
-  final Set<HomeTab> _visited = {HomeTab.games};
+  final Set<HomeTab> _visited = {HomeTab.analyze};
 
   late final GameLookup _lookup = widget.lookup ?? GameLookup();
   late final NewGames _newGames = NewGames(
@@ -86,15 +96,24 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// The tabs there are: no Puzzles without a puzzle library.
   List<HomeTab> get _tabs => [
-    HomeTab.games,
+    HomeTab.analyze,
+    HomeTab.board,
     if (session.puzzles != null) HomeTab.puzzles,
     HomeTab.settings,
   ];
 
+  /// The Board tab's own session, made on its first visit and kept, so the
+  /// moves played there survive opening a game.
+  AnalysisSession? _freeBoard;
+
+  AnalysisSession get freeBoard =>
+      _freeBoard ??= AnalysisSession.freeBoard(session)
+        ..loadPosition(Chess.initial.fen);
+
   @override
   void initState() {
     super.initState();
-    unawaited(widget.incoming?.listen(_receive));
+    unawaited(widget.incoming?.listen(_receive, onPicture: _receivePicture));
     unawaited(_checkNewGames());
   }
 
@@ -102,6 +121,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     widget.incoming?.stop();
     _newGames.dispose();
+    _freeBoard?.dispose();
     if (widget.lookup == null) _lookup.dispose();
     super.dispose();
   }
@@ -113,7 +133,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _visited.add(tab);
     });
     // An account may have been added in Settings.
-    if (tab == HomeTab.games) unawaited(_checkNewGames());
+    if (tab == HomeTab.analyze) unawaited(_checkNewGames());
   }
 
   /// Asks the user's accounts for games since the last visit, once per set
@@ -211,8 +231,42 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     Navigator.of(context).popUntil((route) => route.isFirst);
-    _show(HomeTab.games);
+    _show(HomeTab.analyze);
     _open(game);
+  }
+
+  /// A picture shared to the app: its board is read onto the Board tab, over
+  /// whatever screen was showing. The cached copy is deleted once read.
+  Future<void> _receivePicture(String path) async {
+    Uint8List? bytes;
+    if (path.isNotEmpty) {
+      final file = File(path);
+      try {
+        bytes = await file.readAsBytes();
+      } catch (_) {
+        // Reported below.
+      }
+      try {
+        await file.delete();
+      } catch (_) {
+        // Already gone.
+      }
+    }
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _show(HomeTab.board);
+    if (bytes == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('That picture could not be opened.')),
+      );
+      return;
+    }
+    await openPictureOnBoard(
+      context,
+      bytes: bytes,
+      board: freeBoard,
+      read: widget.readPicture,
+    );
   }
 
   /// Loads [game] and pushes the board. `loadPgn` is NOT awaited — it awaits
@@ -315,7 +369,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _page(HomeTab tab) => switch (tab) {
-    HomeTab.games => LibraryScreen(
+    HomeTab.analyze => LibraryScreen(
       library: library,
       newGames: _newGames,
       hints: widget.hints,
@@ -337,6 +391,12 @@ class _HomeScreenState extends State<HomeScreen> {
       openGame: _openGameAt,
       active: _tab == HomeTab.puzzles,
     ),
+    HomeTab.board => BoardScreen(
+      session: freeBoard,
+      configStore: widget.configStore,
+      pickPicture: widget.pickPicture,
+      readPicture: widget.readPicture,
+    ),
     HomeTab.settings => settingsScreen(
       session: session,
       configStore: widget.configStore,
@@ -350,10 +410,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final tabs = _tabs;
     final scheme = Theme.of(context).colorScheme;
     return PopScope(
-      // Back leaves the app from Games only.
-      canPop: _tab == HomeTab.games,
+      // Back leaves the app from Analyze only.
+      canPop: _tab == HomeTab.analyze,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _show(HomeTab.games);
+        if (!didPop) _show(HomeTab.analyze);
       },
       // Two of the tabs have no AppBar to set the status bar's icons.
       child: AnnotatedRegion(
@@ -373,7 +433,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           // The empty state has its own buttons.
-          floatingActionButton: _tab != HomeTab.games
+          floatingActionButton: _tab != HomeTab.analyze
               ? null
               : ListenableBuilder(
                   listenable: Listenable.merge([library, _newGames]),
@@ -434,8 +494,9 @@ class _HomeScreenState extends State<HomeScreen> {
     return NavigationDestination(
       key: homeTabKey(tab),
       label: switch (tab) {
-        HomeTab.games => 'Games',
+        HomeTab.analyze => 'Analyze',
         HomeTab.puzzles => 'Puzzles',
+        HomeTab.board => 'Board',
         HomeTab.settings => 'Settings',
       },
       icon: icon(selected: false),
@@ -444,7 +505,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// The tabs' icons: a board, a puzzle piece and two sliders.
+/// The tabs' icons: a board, a pawn, a puzzle piece and two sliders.
 class _TabIcon extends StatelessWidget {
   const _TabIcon(this.tab, {required this.color});
 
@@ -452,11 +513,14 @@ class _TabIcon extends StatelessWidget {
   final Color color;
 
   static const _paths = {
-    HomeTab.games: 'M4 4h16v16H4zM4 12h16M12 4v16',
+    HomeTab.analyze: 'M4 4h16v16H4zM4 12h16M12 4v16',
     HomeTab.puzzles:
         'M10 4.5a2 2 0 1 1 4 0V6h4a1 1 0 0 1 1 1v3.5h-1.3a2 2 0 1 0 0 4H19V19'
         'a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-4.5h1.3a2 2 0 1 0 0-4H5V7a1 1 0 0 1 '
         '1-1h4z',
+    HomeTab.board:
+        'M9.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M9 10h6M10 10l-1.5 6M14 10'
+        'l1.5 6M6.5 20h11v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2z',
     HomeTab.settings:
         'M4 7h9M19 7h1M4 17h1M11 17h9M13 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0M5 17a3 '
         '3 0 1 0 6 0a3 3 0 1 0-6 0',

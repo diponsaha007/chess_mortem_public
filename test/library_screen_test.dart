@@ -84,8 +84,10 @@ void main() {
       await pumpLibrary(tester, library, playerName: 'Queen_Walker_Test');
 
       // Both players and their ratings; the result from the user's side.
-      expect(find.text('Queen_Walker_Test  1290'), findsOne);
-      expect(find.text('Night_Owl_Test  1325'), findsOne);
+      expect(find.text('Queen_Walker_Test'), findsOne);
+      expect(find.text('1290'), findsOne);
+      expect(find.text('Night_Owl_Test'), findsOne);
+      expect(find.text('1325'), findsOne);
       expect(find.text('Won'), findsOne);
       expect(find.text('3 moves'), findsOne);
       // Under the day it was last opened.
@@ -99,7 +101,7 @@ void main() {
     });
   }
 
-  testWidgets('a long name wraps and is never cut', (tester) async {
+  testWidgets('a long name is cut short on one line', (tester) async {
     tester.view.physicalSize = const Size(320, 568);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -111,13 +113,25 @@ void main() {
 
     await pumpLibrary(tester, library);
 
-    for (final name in ['Bartholomew', 'averyvery', 'White won']) {
+    // Each name keeps to one line and ends in an ellipsis; the row stays
+    // three lines tall.
+    for (final name in ['Bartholomew', 'averyvery']) {
       final line = tester.renderObject<RenderParagraph>(
         find.textContaining(name),
       );
-      expect(line.didExceedMaxLines, isFalse);
-      expect(line.maxLines, isNull);
+      expect(line.maxLines, 1);
+      expect(line.overflow, TextOverflow.ellipsis);
     }
+    expect(
+      tester
+          .renderObject<RenderParagraph>(find.textContaining('averyvery'))
+          .didExceedMaxLines,
+      isTrue,
+    );
+    // The result keeps to one line too.
+    final result = tester.renderObject<RenderParagraph>(find.text('White won'));
+    expect(result.didExceedMaxLines, isFalse);
+    expect(result.maxLines, 1);
     expect(tester.takeException(), isNull);
   });
 
@@ -150,8 +164,10 @@ void main() {
 
     await pumpLibrary(tester, library);
 
-    expect(find.text('Queen_Walker_Test  1290'), findsOne);
-    expect(find.text('Night_Owl_Test  1325'), findsOne);
+    expect(find.text('Queen_Walker_Test'), findsOne);
+    expect(find.text('1290'), findsOne);
+    expect(find.text('Night_Owl_Test'), findsOne);
+    expect(find.text('1325'), findsOne);
     expect(find.text('White won'), findsOne);
   });
 
@@ -256,7 +272,7 @@ void main() {
     await tester.tap(find.text('Paste PGN'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'not a pgn at all');
-    await tester.tap(find.text('Analyze'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Analyze'));
     await tester.pumpAndSettle();
 
     // The dialog stays open, with the reason under the field.
@@ -274,7 +290,7 @@ void main() {
     await tester.tap(find.text('Paste PGN'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), _wonPgn);
-    await tester.tap(find.text('Analyze'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Analyze'));
     await tester.pumpAndSettle();
 
     expect(library.games.single.white, 'Queen_Walker_Test');
@@ -294,9 +310,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), _wonPgn);
     // Both taps land while the first save is still in storage.
-    await tester.tap(find.text('Analyze'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Analyze'));
     await tester.pump();
-    await tester.tap(find.text('Analyze'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Analyze'));
     await tester.pump();
     store.gate.complete();
     await tester.pumpAndSettle();
@@ -346,7 +362,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(homeTabKey(HomeTab.settings)));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(homeTabKey(HomeTab.games)));
+    await tester.tap(find.byKey(homeTabKey(HomeTab.analyze)));
     await tester.pumpAndSettle();
 
     // Saved by the Find screen, say, while the tab is kept out of sight.

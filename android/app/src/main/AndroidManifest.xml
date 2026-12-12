@@ -30,13 +30,16 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- A PGN shared as text from another app (MainActivity.kt). -->
+            <!-- A PGN shared as text from another app, or a picture of a
+                 board (MainActivity.kt). SEND only: never VIEW for pictures,
+                 or the app would be offered to open every image. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="text/plain"/>
                 <data android:mimeType="application/x-chess-pgn"/>
                 <data android:mimeType="application/vnd.chess-pgn"/>
+                <data android:mimeType="image/*"/>
             </intent-filter>
             <!-- "Open with" for a .pgn file. Only the chess types: claiming
                  text/plain here would offer the app for every text file. -->

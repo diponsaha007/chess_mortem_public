@@ -877,6 +877,29 @@ void main() {
     expect(find.text('Reply: d5'), findsOne);
   });
 
+  testWidgets('at the start the engine\'s move is Best, not a reply', (
+    tester,
+  ) async {
+    final session = AnalysisSession(
+      engine: FakeEngine(
+        evalsByFen: {
+          Chess.initial.fen: const EngineEval(
+            cp: 20,
+            bestMoveUci: 'e2e4',
+            depth: 15,
+          ),
+        },
+      ),
+    );
+    await session.loadPgn(_pgn);
+    await pumpBoard(tester, session, hasApiKey: false);
+    session.goToNode(session.tree.root);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Best: e4'), findsOne);
+    expect(find.textContaining('Reply:'), findsNothing);
+  });
+
   testWidgets('the mainline shows the reply too, and draws both arrows', (
     tester,
   ) async {
@@ -1078,9 +1101,7 @@ void main() {
       }
 
       await settle();
-      await tester.tap(find.byIcon(Icons.more_vert));
-      await settle();
-      await tester.tap(find.text('Share'));
+      await tester.tap(find.byTooltip('Share'));
       await settle();
       return sharer;
     }
@@ -1167,7 +1188,7 @@ void main() {
       expect(pgn, contains('[Annotator "Chess Mortem"]'));
       expect(pgn, contains('[White "Ann Example"]'));
       expect(pgn, contains('[%eval'));
-      expect(pgn, contains('Analysed with Chess Mortem: https://play.google'));
+      expect(pgn, contains('Analyzed with Chess Mortem: https://play.google'));
       expect(sharer.subject, 'Ann Example vs Ben Sample');
       expect(sharer.files, isEmpty);
     });

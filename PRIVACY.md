@@ -1,6 +1,6 @@
 # Chess Mortem privacy policy
 
-Last updated: 12 November 2026
+Last updated: 4 December 2026
 
 Chess Mortem is a chess analysis app. It is developed by one person and
 published as free software under the GNU General Public License, version 3 or
@@ -21,6 +21,10 @@ anything about how you use the app.
   encrypted storage.
 - The app's log, which helps you see why something failed. It is held in
   memory only and is gone when the app closes.
+- Pictures you open on the Board tab or share to the app. The board is read
+  from the picture on your device. The picture is never sent anywhere, and
+  the app does not keep it once the board has been read. Choosing a picture
+  uses Android's photo picker, which gives the app only the picture you pick.
 
 Uninstalling the app deletes all of this. If your device backs up app data to
 your Google account, Android may include the app's games and settings in that

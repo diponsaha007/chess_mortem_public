@@ -1,7 +1,7 @@
 name: chess_mortem
-description: "A free chess analyzer for your games. Every move rated and explained in plain English, on your device."
+description: "Chess game review that explains every move, with puzzles from your own games."
 publish_to: 'none'
-version: 1.1.0+10
+version: 1.2.0+11
 
 environment:
   sdk: ^3.11.1
@@ -21,6 +21,9 @@ dependencies:
   shared_preferences: ^2.3.2
   url_launcher: ^6.3.3
   audioplayers: ^6.8.1
+  image_picker: ^1.2.4
+  image_picker_android: ^0.8.13+25
+  image_picker_platform_interface: ^2.11.2
 
 dependency_overrides:
   chessground:
@@ -52,6 +55,7 @@ flutter:
     - assets/game.pgn
     - assets/openings.bin
     - assets/puzzles.bin
+    - assets/board_reader.bin
     - assets/logo.svg
     - assets/sounds/move.ogg
     - assets/sounds/capture.ogg

@@ -6,6 +6,14 @@ const double cardRadius = 12;
 /// Buttons.
 const double buttonRadius = 10;
 
+/// The height of a screen's or a card's main buttons (Solve, Analyze, Next,
+/// Use puzzles, Find my games), so they read as one kind of button.
+const double mainButtonHeight = 48;
+
+/// The text of those buttons.
+TextStyle? mainButtonText(ThemeData theme) =>
+    theme.textTheme.titleMedium?.copyWith(letterSpacing: 0);
+
 /// The line around cards and between their rows.
 BorderSide hairline(ColorScheme scheme) =>
     BorderSide(color: scheme.onSurface.withValues(alpha: 0.1));

@@ -90,7 +90,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
     };
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Game Summary')),
+      appBar: AppBar(title: const Text('Game summary')),
       body: ListView(
         padding: withSafeBottom(context, const EdgeInsets.all(12)),
         children: [
@@ -168,7 +168,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Analysed by ${session.engineLabel}',
+                  'Analyzed by ${session.engineLabel}',
                   style: theme.textTheme.bodySmall,
                 ),
               ),
@@ -325,7 +325,7 @@ class _AnalysingLine extends StatelessWidget {
         const SizedBox(width: 12),
         Expanded(
           child: Text(
-            'Still analysing: ${session.analyzedMoves} of '
+            'Still analyzing: ${session.analyzedMoves} of '
             '${session.totalMoves} moves',
             style: Theme.of(context).textTheme.bodySmall,
           ),

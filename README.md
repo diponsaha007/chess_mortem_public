@@ -3,45 +3,45 @@
 Chess Mortem reviews your chess games and explains every move in plain English.
 It's a free chess analyzer that runs on your phone.
 
-Add your online username and the app finds your recent games. You can also share
-a game from your chess app, or paste a PGN.
-
 [![Play the Chess Mortem video on YouTube](.github/video.jpg)](https://www.youtube.com/watch?v=zEQpWeblFD8)
 
 ▶ [Watch the video on YouTube](https://www.youtube.com/watch?v=zEQpWeblFD8)
 
-## What you get
+## Game review
 
-- **Game review**: every move is rated, from Brilliant to Blunder, with one line
-  on what happened: the fork you allowed, the piece you left hanging, the win
-  you missed.
-- **Better moves**: on every mistake, miss or blunder, see the move you should
-  have played and why, then watch the line on the board.
-- **Key moves**: jump straight to the moves that decided the game.
-- **Puzzles from your games**: solve the positions where you or your opponent
-  went wrong.
-- **100,000 rated puzzles**: pick a theme, such as forks, pins, mates or
-  endgames. The puzzles follow your rating as it changes.
-- **Board from a picture**: share/open any picture of a chessboard, and 
-  analyze on from there. You can also set up any position by hand or analyze on a free board.
-- **What if**: try any move in any position and see whether it would have
-  worked.
-- **Accuracy**: scores for both players, overall and in the opening, middlegame
-  and endgame, with a graph of who was winning when.
-- **Stockfish**: version 16 is included, and 18 is an optional download. Set the
+- Every move is rated from Brilliant to Blunder and explained in one line, such
+  as the fork you allowed or the piece you left hanging.
+- Tap Show to watch a fork or a mate play out on the board.
+- On every mistake or blunder, see the move you should have played and why.
+- Try any move in any position and see whether it would have worked.
+- Jump straight to the moves that decided the game.
+- See the accuracy for both players, overall and by phase, with a graph of who
+  was winning.
+- See the name of the opening and where the game left the book.
+
+## Getting your games in
+
+- Add your online username and the app finds your recent games on popular chess
+  sites.
+- Share a game from your chess app, or paste a PGN.
+- Open or share a picture of a chessboard and analyze the position, or set one
+  position up by hand.
+
+## Puzzles
+
+- Solve puzzles built exclusively from your own games, at the moves where you or
+  your opponent went wrong.
+- Train on 100,000 rated puzzles by theme, such as forks, pins, mates or
+  endgames. They follow your rating as it changes.
+
+## Engine, sharing and looks
+
+- Stockfish 16 is included, and Stockfish 18 is an optional download. Set the
   depth from 10 to 22.
-- **Openings**: see the name of the opening and where the game left the book.
-- **Sharing**: send a game as a GIF, or as a PGN with every move's rating and
-  evaluation.
-- **AI explanations (optional)**: ask for more on any move, using a free key
-  from Groq, Google Gemini, OpenRouter or NVIDIA NIM. No card needed.
-- **Boards and pieces**: choose from several themes and piece sets.
-
-The app is open source (GPL), with no ads, sign-up or daily limit. Analysis and
-puzzles work offline, and your games stay on your phone. Two things are sent,
-and only if you use these features: your username, to the site you play on, to
-find your games; and the position, the moves around it and the engine's
-assessment, to your AI provider, when you ask for an explanation.
+- Ask an AI for more on any move, using a free key from Groq, Google Gemini,
+  OpenRouter or NVIDIA NIM. This is optional, and no card is needed.
+- Share a game as a GIF, or as a PGN with every move's rating and evaluation.
+- Choose your board theme and piece set.
 
 ## Building
 
@@ -59,6 +59,14 @@ flutter run --release --dart-define=SHOW_LOGS=true
 Debug builds (`flutter run`) always have it.
 
 ## Privacy
+
+The app is open source (GPL), with no ads, sign-up or daily limit. Analysis and
+puzzles work offline, and your games stay on your phone. Only two things are
+ever sent, each only when you use that feature:
+
+- Your username, to the site you play on, to find your games.
+- The position, the moves around it and the engine's assessment, to your AI
+  provider, when you ask for an explanation.
 
 The app collects nothing. See [PRIVACY.md](PRIVACY.md).
 

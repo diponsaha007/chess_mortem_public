@@ -14,6 +14,7 @@ import '../material_balance.dart';
 import 'concept.dart';
 import 'detect_concepts.dart';
 import 'salience.dart';
+import 'slip_signals.dart';
 
 /// One candidate the ranker scores, with its named features.
 class RankedCandidate {
@@ -30,6 +31,14 @@ class RankedCandidate {
     return sum;
   }
 }
+
+/// Whether [input] is ranked as a slip, by weights of its own: a slip is
+/// read by its reason, any other move by its idea, and fitting one must not
+/// move the other. Theory never is.
+bool readsAsSlip(ConceptInput input) =>
+    input.openingName == null &&
+    (input.verdict == Classification.inaccuracy ||
+        (input.verdict?.isMistakeOrWorse ?? false));
 
 /// The candidates in every frame the move can take ([frameOrder]'s first),
 /// one per frame × kind (the object that best passes the line tests), plus
@@ -48,6 +57,19 @@ List<RankedCandidate> rankerCandidates(
   ];
   final drop = ((input.winPctDrop ?? 0) / 20).clamp(0.0, 1.0);
   final group = _verdictGroup(input);
+  final slip = readsAsSlip(input);
+  // Which side's line wins something: the frame of a slip hangs on it.
+  final allowed = input.tags.allowed;
+  final missed = input.tags.missed;
+  final wins = switch ((
+    allowed.winsMaterial || allowed.mates,
+    missed.winsMaterial || missed.mates,
+  )) {
+    (true, true) => 'both',
+    (true, false) => 'allowed',
+    (false, true) => 'missed',
+    (false, false) => 'neither',
+  };
   final after = input.before.play(input.played);
   final landing = switch (input.played) {
     NormalMove(:final to) => to,
@@ -90,6 +112,7 @@ List<RankedCandidate> rankerCandidates(
     }
   }
 
+  final signals = slip ? SlipSignals(input) : null;
   return [
     for (final (c, touches, value) in best.values)
       RankedCandidate(c, {
@@ -104,6 +127,19 @@ List<RankedCandidate> rankerCandidates(
         'drop:${c.frame.name}': drop,
         if (value > 0) 'value:${c.kind.id}': value / 9,
         if (_captured(input, c)) 'captured:${c.frame.name}': 1,
+        if (slip) ...{
+          'slip:$group:$wins:${c.frame.name}': 1,
+          if (touches) 'slip:$group:touches:${c.frame.name}': 1,
+          if (value > 0) 'slip:$group:value:${c.frame.name}': value / 9,
+          if (_captured(input, c)) 'slip:$group:captured:${c.frame.name}': 1,
+          if (c.evidence.contains('later in the line'))
+            'slip:later:${c.frame.name}': 1,
+          if (c.evidence.startsWith('the line'))
+            'slip:reading:${c.frame.name}': 1,
+          if (c.kind == ConceptKind.genericQuality)
+            'slip:$group:$wins:generic:${c.frame.name}': 1,
+          ...signals!.of(c),
+        },
         if (c.kind == ConceptKind.genericQuality) ...{
           'generic:concrete': (concrete[c.frame] ?? 0) / 5,
           'generic:${input.phase.name}': 1,

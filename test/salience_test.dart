@@ -21,6 +21,7 @@ ConceptInput _input(
   MoveTags tags = MoveTags.none,
   double? winPctDrop,
   double? winPctAfter,
+  int? mateBefore,
 }) {
   final before = _fen(fen);
   return ConceptInput(
@@ -33,6 +34,7 @@ ConceptInput _input(
     tags: tags,
     winPctDrop: winPctDrop,
     winPctAfter: winPctAfter,
+    mateBefore: mateBefore,
   );
 }
 
@@ -613,5 +615,563 @@ void main() {
       chooseConcept(input).kind,
       isNot(anyOf(ConceptKind.trappedPiece, ConceptKind.attackTrappedPiece)),
     );
+  });
+
+  group('the reason a slip is read by', () {
+    bool passes(ConceptInput input, ConceptKind kind, Frame frame) {
+      final found = detectConcepts(input);
+      return found.any(
+        (c) =>
+            c.kind == kind &&
+            c.frame == frame &&
+            passesLineTests(input, c, found),
+      );
+    }
+
+    test('the better move can be castling, king takes rook as stored', () {
+      final position = _fen(
+        'r2qk2r/ppp2ppp/4bn2/4N3/1bBnp3/1PN5/PBP2PPP/R2QK2R w KQkq - 2 9',
+      );
+      expect(lineTouches(position, ['e1h1'], Square.g1), isTrue);
+    });
+
+    // Bb4 hits the knight on d6; [answer] is what the engine's line does next.
+    ConceptInput attack(List<String> answer) => _input(
+      '8/p7/bp1N4/b5PR/k7/4R3/5K2/8 b - - 0 43',
+      'b5',
+      verdict: Classification.inaccuracy,
+      betterUci: ['a5b4', ...answer],
+      replyUci: ['g5g6', 'a6c8', 'd6c8'],
+    );
+
+    test('the better move attacks a piece that has to move', () {
+      expect(
+        passes(attack(['d6e4', 'b4e7']), ConceptKind.attackPiece, Frame.better),
+        isTrue,
+      );
+    });
+
+    test('an attack the line ignores is no reason', () {
+      expect(
+        passes(
+          attack(['g5g6', 'a6b7', 'g6g7']),
+          ConceptKind.attackPiece,
+          Frame.better,
+        ),
+        isFalse,
+      );
+    });
+
+    test('a fork whose bishop the line takes is the reason', () {
+      final input = _input(
+        '1nbq1rk1/r5p1/p2b1p2/2p4Q/8/4BN2/PPP2PPP/2KR3R w - - 3 17',
+        'Bxc5',
+        verdict: Classification.blunder,
+        betterUci: ['h5d5', 'a7f7', 'd5d6', 'd8d6', 'd1d6'],
+        replyUci: ['d6f4', 'c1b1', 'a7d7', 'd1d7', 'b8d7'],
+      );
+      final pick = chooseConcept(input);
+      expect(
+        (pick.kind, pick.frame, pick.object),
+        (ConceptKind.fork, Frame.better, Square.d6),
+      );
+    });
+
+    test('a bishop given for two pawns is the loss', () {
+      final input = _input(
+        'rnbq1rk1/4n1pp/p2b1p2/2pp4/8/2NBBN2/PPPQ1PPP/2KR3R w - - 0 13',
+        'Bxh7+',
+        verdict: Classification.blunder,
+        betterUci: ['c3d5', 'e7f5'],
+        replyUci: ['g8h7', 'c3d5', 'b8c6', 'd5c3', 'e7f5', 'h1e1'],
+      );
+      final pick = chooseConcept(input);
+      expect(
+        (pick.kind, pick.frame, pick.object),
+        (ConceptKind.hangingPiece, Frame.allows, Square.h7),
+      );
+    });
+
+    test('a bishop won back two moves later is not left hanging', () {
+      final input = _input(
+        '3r3r/ppn3pp/n1k1Bp2/8/4P1P1/P3B2P/P7/R3K2R w KQ - 3 23',
+        'Bd5+',
+        verdict: Classification.blunder,
+        betterUci: ['a1c1', 'c6d6', 'e6c4'],
+        replyUci: ['c7d5', 'a1c1', 'c6d7', 'c1d1', 'a6c7', 'e4d5'],
+      );
+      expect(chooseConcept(input).kind, isNot(ConceptKind.hangingPiece));
+    });
+
+    test('a new queen taken at once is not a queen left hanging', () {
+      final input = _input(
+        '8/8/6Rp/8/P7/3K3b/1PP3pk/8 b - - 1 43',
+        'g1=Q',
+        verdict: Classification.miss,
+        betterUci: ['h3f5', 'd3d2', 'f5g6'],
+        replyUci: ['g6g1', 'h2g1', 'd3e3', 'h3d7', 'e3f4', 'd7a4'],
+      );
+      expect(chooseConcept(input).kind, isNot(ConceptKind.hangingPiece));
+    });
+
+    test('material nobody sees taken gives way to a pawn kicking a piece', () {
+      // The reply line wins a pawn too late to be shown.
+      final input = _input(
+        'r5r1/1bqpbk2/p3pn1p/1pp5/3PP2P/1PP2BP1/PB2QP2/R4RK1 w - - 0 18',
+        'd5',
+        verdict: Classification.inaccuracy,
+        betterUci: ['e4e5', 'f6h7', 'd4d5', 'b7d5'],
+        replyUci: ['c5c4', 'a1d1', 'a8f8', 'b2c1', 'e7c5'],
+        tags: const MoveTags(
+          allowed: LineReading(won: [Role.pawn], pays: true, plies: 9),
+        ),
+        winPctDrop: 7,
+      );
+      final pick = chooseConcept(input);
+      expect((pick.kind, pick.frame), (ConceptKind.pawnKick, Frame.better));
+    });
+
+    test('a rook taken for free is said over the skewer behind it', () {
+      final input = _input(
+        'rnb1k1nr/p2p1ppp/3B4/1pbN1N1P/4P1P1/3P1Q2/PqP5/R4KR1 b kq - 1 18',
+        'Bxg1',
+        verdict: Classification.miss,
+        betterUci: ['b2a1', 'f1e2', 'c5g1', 'd6b8', 'g1c5'],
+        replyUci: ['a1e1', 'g1b6', 'd6b4', 'e8d8'],
+        tags: const MoveTags(
+          missed: LineReading(
+            motifs: {Motif.skewer},
+            won: [Role.rook, Role.rook],
+            gave: [Role.knight],
+            pays: true,
+          ),
+        ),
+      );
+      final pick = chooseConcept(input);
+      expect((pick.kind, pick.object), (ConceptKind.captureFree, Square.a1));
+    });
+
+    test('a passed pawn the better move takes is not stopped by it', () {
+      final input = _input(
+        '4k3/8/8/8/5p2/8/3B4/4K3 w - - 0 1',
+        'Kf1',
+        verdict: Classification.mistake,
+        betterUci: ['d2f4', 'e8e7'],
+        replyUci: ['e8e7'],
+      );
+      const stop = Concept(
+        ConceptKind.stopPassedPawn,
+        Frame.better,
+        object: Square.f4,
+        evidence: 'the better move: ',
+      );
+      expect(passesLineTests(input, stop, const [stop]), isFalse);
+    });
+
+    test('a slip is not read by getting out of check', () {
+      final input = _input(
+        '4k3/8/8/8/8/8/3p4/4K3 w - - 0 1',
+        'Kd1',
+        verdict: Classification.inaccuracy,
+        betterUci: ['e1d2'],
+        replyUci: ['e8d7'],
+      );
+      expect(passes(input, ConceptKind.escapeCheck, Frame.does), isFalse);
+    });
+
+    test('leaving a piece attacked is no merit of the better move', () {
+      const ignored = Concept(
+        ConceptKind.ignoredThreat,
+        Frame.better,
+        object: Square.a8,
+        evidence: 'the better move: ',
+      );
+      expect(passesLineTests(_blunder, ignored, const [ignored]), isFalse);
+    });
+
+    test('a better capture is never read as an attack', () {
+      // Bxf3 trades a knight; the pawn on g2 it hits is beside the point.
+      final input = _input(
+        '4k3/8/8/8/6b1/5N2/6P1/4K3 b - - 0 1',
+        'Kd7',
+        verdict: Classification.inaccuracy,
+        betterUci: ['g4f3', 'g2f3'],
+        replyUci: ['f3e5'],
+      );
+      expect(passes(input, ConceptKind.attackPiece, Frame.better), isFalse);
+    });
+
+    test('a missed mate is said over a tactic on the way to it', () {
+      final input = _input(
+        '4kb1r/pp4p1/4N3/3NK2p/2p5/1P2P1P1/P1q5/5q2 b - - 9 30',
+        'Qf6+',
+        verdict: Classification.inaccuracy,
+        betterUci: ['f1f5', 'e5d4', 'f5e4'],
+        replyUci: ['d5f6', 'g7f6', 'e5f6'],
+        tags: const MoveTags(
+          missed: LineReading(motifs: {Motif.mate}, pays: true),
+        ),
+        mateBefore: 2,
+      );
+      final pick = chooseConcept(input);
+      expect((pick.kind, pick.frame), (ConceptKind.checkmate, Frame.better));
+    });
+
+    test('a rook left hanging is said over anything quieter', () {
+      final input = _input(
+        'r1b1kbr1/pp1p1p1Q/2p5/q4p2/3P4/P1P5/1P3PPP/R3KBNR b KQq - 2 14',
+        'Bg7',
+        verdict: Classification.blunder,
+        betterUci: ['g8g6', 'e1a1', 'd7d6'],
+        replyUci: ['h7g8', 'g7f8', 'f1d3'],
+        tags: const MoveTags(
+          allowed: LineReading(
+            motifs: {Motif.hangingPiece},
+            won: [Role.rook],
+            hung: Role.rook,
+            pays: true,
+          ),
+        ),
+        winPctDrop: 40,
+      );
+      final pick = chooseConcept(input);
+      expect(pick.frame, Frame.allows);
+      expect(pick.object, Square.g8);
+    });
+
+    group('material with no one piece to name', () {
+      // Qh3 wins the rook on d8 for the bishop.
+      ConceptInput exchange(List<String> better) => _input(
+        '2nr1r1k/1p1b2p1/p3p1q1/P1p1p1Bp/2P3QP/1B3P2/2P3P1/3R1RK1 w - - 0 29',
+        'Qe4',
+        verdict: Classification.blunder,
+        betterUci: better,
+        replyUci: ['g6e4', 'f3e4', 'f8f1', 'g1f1'],
+        tags: const MoveTags(
+          missed: LineReading(
+            won: [Role.rook],
+            gave: [Role.bishop],
+            pays: true,
+          ),
+        ),
+        winPctDrop: 23,
+      );
+
+      test('is said over a point about the position', () {
+        final pick = chooseConcept(exchange(['g4h3', 'c8a7', 'g5d8', 'f8d8']));
+        expect(
+          (pick.kind, pick.frame),
+          (ConceptKind.winMaterial, Frame.better),
+        );
+      });
+
+      test('gives way when the line shows nothing taken', () {
+        final pick = chooseConcept(exchange(['g4h3', 'c8a7']));
+        expect(pick.kind, isNot(ConceptKind.winMaterial));
+      });
+    });
+
+    test('a piece taken and won back is no sacrifice', () {
+      // Ne4, answered by Bxe4 dxe4: a trade.
+      final trade = _input(
+        '4k3/8/5n2/3p4/8/3B4/8/4K3 b - - 0 1',
+        'Kd7',
+        verdict: Classification.inaccuracy,
+        betterUci: ['f6e4', 'd3e4', 'd5e4'],
+        replyUci: ['e1d2'],
+      );
+      const offer = Concept(
+        ConceptKind.sacrifice,
+        Frame.better,
+        object: Square.e4,
+        evidence: 'the better move: ',
+      );
+      expect(passesLineTests(trade, offer, const [offer]), isFalse);
+    });
+
+    test('getting out of check is no merit of the better move', () {
+      // The played move got out of it too.
+      final input = _input(
+        '4k3/8/8/8/8/8/3p4/4K3 w - - 0 1',
+        'Kd1',
+        verdict: Classification.inaccuracy,
+        betterUci: ['e1d2'],
+        replyUci: ['e8d7'],
+      );
+      expect(passes(input, ConceptKind.escapeCheck, Frame.better), isFalse);
+    });
+
+    test('the better rook move is praised only for a file it reaches', () {
+      ConceptInput rook(String fen, String better) => _input(
+        fen,
+        'Kf1',
+        verdict: Classification.inaccuracy,
+        betterUci: [better, 'g8f8'],
+        replyUci: ['g8f8'],
+      );
+      const up = '6k1/5ppp/2R5/8/8/8/5PPP/6K1 w - - 0 1';
+      const across = '6k1/5ppp/R7/8/8/8/5PPP/6K1 w - - 0 1';
+      expect(
+        passes(rook(up, 'c6c7'), ConceptKind.rookOpenFile, Frame.better),
+        isFalse,
+      );
+      expect(
+        passes(rook(across, 'a6c6'), ConceptKind.rookOpenFile, Frame.better),
+        isTrue,
+      );
+    });
+
+    test('a pawn alone is no chain to strike at', () {
+      ConceptInput strike(String fen) => _input(
+        fen,
+        'Kf1',
+        verdict: Classification.inaccuracy,
+        betterUci: ['c2c4', 'd5c4'],
+        replyUci: ['g8f8'],
+      );
+      const alone = '6k1/5ppp/8/3p4/8/8/2P2PPP/6K1 w - - 0 1';
+      const chain = '6k1/5ppp/4p3/3p4/8/8/2P2PPP/6K1 w - - 0 1';
+      expect(
+        passes(strike(alone), ConceptKind.pawnChainAttack, Frame.better),
+        isFalse,
+      );
+      expect(
+        passes(strike(chain), ConceptKind.pawnChainAttack, Frame.better),
+        isTrue,
+      );
+    });
+
+    test('the better king move comes nearer the center to be active', () {
+      ConceptInput king(String played, String better) => _input(
+        '8/6k1/8/8/8/6K1/7P/8 w - - 0 1',
+        played,
+        verdict: Classification.inaccuracy,
+        betterUci: [better, 'g7f6'],
+        replyUci: ['g7f6'],
+      );
+      bool active(ConceptInput input) =>
+          passes(input, ConceptKind.kingActivity, Frame.better);
+      expect(active(king('h4', 'g3f4')), isTrue);
+      expect(active(king('h4', 'g3h3')), isFalse);
+      expect(active(king('Kf4', 'g3g4')), isFalse);
+    });
+
+    test('a slip with no engine line does not fail', () {
+      final input = _input(
+        '4k3/8/8/8/1p6/2N5/8/4K3 w - - 0 1',
+        'Ne4',
+        verdict: Classification.inaccuracy,
+      );
+      expect(() => chooseConcept(input), returnsNormally);
+    });
+
+    group('what a refit of the weights must not lose', () {
+      List<String> uci(String fen, List<String> sans) {
+        var position = _fen(fen);
+        final moves = <String>[];
+        for (final san in sans) {
+          final move = position.parseSan(san)!;
+          moves.add(move.uci);
+          position = position.play(move);
+        }
+        return moves;
+      }
+
+      Concept pickOf(
+        String fen,
+        String san,
+        Classification verdict,
+        List<String> reply,
+      ) {
+        final line = uci(fen, [san, ...reply]);
+        return chooseConcept(
+          _input(
+            fen,
+            san,
+            verdict: verdict,
+            betterUci: line,
+            replyUci: line.sublist(1),
+          ),
+        );
+      }
+
+      test('castling is castling, not the knight it defends', () {
+        final pick = pickOf(
+          'r1bqk2r/pp2b1np/4p1p1/2ppB3/6P1/2PBP3/PP3P1P/RN1QK2R b KQkq - 0 13',
+          'O-O',
+          Classification.best,
+          ['Nd2', 'Bd6', 'Bxd6', 'Qxd6'],
+        );
+        expect(pick.kind, ConceptKind.castle);
+      });
+
+      test('a queen pinned to its king is said over what is defended', () {
+        final pick = pickOf(
+          'rnbq1rk1/pppp2pp/5n2/2b1QP2/P7/2N5/1PPP1PPP/R1B1KBNR b KQ - 0 6',
+          'Re8',
+          Classification.best,
+          ['d4', 'Bxd4', 'Qe2', 'Bxc3+', 'bxc3', 'Rxe2+'],
+        );
+        expect((pick.kind, pick.object), (ConceptKind.pin, Square.e5));
+      });
+
+      test('a queen left to be taken is said over a trade offered', () {
+        final pick = pickOf(
+          'r3r1k1/pp3pbp/1qp3p1/2B5/2BP2b1/Q1n2N2/P4PPP/3R1K1R b - - 3 17',
+          'Be6',
+          Classification.great,
+          ['Qxc3', 'Qxc5', 'dxc5', 'Bxc3', 'Bxe6', 'Rxe6'],
+        );
+        expect(
+          (pick.kind, pick.object),
+          (ConceptKind.ignoredThreat, Square.b6),
+        );
+      });
+
+      test('a queen won is said over the mate threatened next', () {
+        final pick = pickOf(
+          '3r4/p3p3/2p2qR1/2Ppk3/3r4/7Q/P4PP1/6K1 w - - 5 37',
+          'Rxf6',
+          Classification.best,
+          ['Kxf6', 'Qh6+', 'Kf7', 'Qh5+', 'Kf6'],
+        );
+        expect((pick.kind, pick.object), (ConceptKind.winMaterial, Square.f6));
+      });
+
+      test('a Brilliant names its sacrifice, not a tactic beside it', () {
+        final pick = pickOf(
+          '1r2r1k1/1b1n1p1p/1p1b1np1/p1p1qP2/P2p2P1/1P1PPB2/1BN2R1P/R1NQ2K1 '
+              'b - - 2 20',
+          'dxe3',
+          Classification.brilliant,
+          ['Bxe5', 'exf2+', 'Kg2', 'Bxf3+', 'Qxf3', 'Nxe5'],
+        );
+        expect(pick.kind, ConceptKind.sacrifice);
+      });
+
+      test('praise for a king move names the opposition', () {
+        const fen = '8/pp2kpp1/3p3p/8/4P3/P7/1PP2KPP/8 w - - 1 24';
+        final line = uci(fen, ['Ke3', 'Ke6']);
+        final input = _input(
+          fen,
+          'Ke3',
+          verdict: Classification.best,
+          betterUci: line,
+          replyUci: line.sublist(1),
+        );
+        final also = companionsFor(
+          input,
+          const Concept(ConceptKind.genericQuality, Frame.does, evidence: ''),
+          detectConcepts(input),
+        ).also;
+        expect(also?.kind, ConceptKind.opposition);
+      });
+    });
+
+    group('a slip is said by the plainest reason', () {
+      Concept pickOf(
+        String fen,
+        String san,
+        Classification verdict, {
+        required String better,
+        required String reply,
+        LineReading allowed = LineReading.none,
+        LineReading missed = LineReading.none,
+      }) => chooseConcept(
+        _input(
+          fen,
+          san,
+          verdict: verdict,
+          betterUci: better.split(' '),
+          replyUci: reply.split(' '),
+          tags: MoveTags(allowed: allowed, missed: missed),
+          winPctDrop: 25,
+        ),
+      );
+
+      test('a rook lost, not the pawn that falls on the way', () {
+        final pick = pickOf(
+          '5k2/5p1p/2b2Pp1/p1p3P1/P6P/7r/3K4/3R4 w - - 4 33',
+          'Kc2',
+          Classification.mistake,
+          better: 'd1c1 h3h4 c1c5',
+          reply: 'c6a4 c2d2 a4d1 d2d1',
+          allowed: const LineReading(
+            motifs: {Motif.skewer},
+            won: [Role.rook, Role.pawn],
+            gave: [Role.bishop],
+            pays: true,
+          ),
+        );
+        expect(
+          (pick.frame, pick.kind, pick.object),
+          (Frame.allows, ConceptKind.skewer, Square.d1),
+        );
+      });
+
+      test('a Miss says what the chance won, where the line shows it', () {
+        final pick = pickOf(
+          '6k1/3q1pp1/7p/p1rr4/8/3RP1P1/3R1PP1/3Q2K1 w - - 1 36',
+          'e4',
+          Classification.miss,
+          better: 'd3d5 c5d5 d2d5 d7d5 d1d5',
+          reply: 'd5d3 d2d3 d7c6',
+          missed: const LineReading(won: [Role.rook], pays: true),
+        );
+        expect(
+          (pick.frame, pick.kind),
+          (Frame.better, ConceptKind.winMaterial),
+        );
+      });
+
+      test('a mate the better move would have threatened', () {
+        final pick = pickOf(
+          '1k1r4/pp3ppp/2r2q2/P7/1Q6/8/5PPP/R4RK1 w - - 2 25',
+          'Rfd1',
+          Classification.miss,
+          better: 'f1b1 c6c7 a5a6 b7b6',
+          reply: 'c6d6 d1b1 d8d7',
+        );
+        expect((pick.frame, pick.kind), (Frame.better, ConceptKind.mateThreat));
+      });
+
+      test('a block, where the king moved out of the check instead', () {
+        final pick = pickOf(
+          'r5k1/2R2pp1/1Qp4p/p3q3/8/1P1P3P/2P2PPK/8 w - - 6 32',
+          'Kh1',
+          Classification.mistake,
+          better: 'g2g3 e5f5 b6e3',
+          reply: 'a8f8 b6c6 e5e1',
+        );
+        expect(
+          (pick.frame, pick.kind),
+          (Frame.better, ConceptKind.escapeCheck),
+        );
+      });
+
+      test('no fork by a piece that is simply taken', () {
+        // Bxc6 is answered by Bxc6, and neither target falls after it.
+        final pick = pickOf(
+          'r2qkb1r/3bn2p/p1n3p1/2pp1pB1/B7/2PP1N2/P1P2PPP/R3QRK1 w kq - 3 14',
+          'd4',
+          Classification.blunder,
+          better: 'a4c6 d7c6 e1e6 d8c8 e6f6',
+          reply: 'f8g7 a4c6 d7c6 e1e6',
+          missed: const LineReading(
+            won: [Role.rook, Role.pawn],
+            gave: [Role.bishop],
+            pays: true,
+          ),
+        );
+        expect(pick.kind, isNot(ConceptKind.fork));
+      });
+    });
+
+    test('slips have weights of their own', () {
+      expect(slipWeights, isNotEmpty);
+      expect(weightsFor(_blunder), same(slipWeights));
+      expect(weightsFor(_recapture), same(salienceWeights));
+      expect(salienceWeights.keys.where((k) => k.startsWith('slip:')), isEmpty);
+    });
   });
 }

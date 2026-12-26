@@ -1,7 +1,7 @@
 name: chess_mortem
 description: "Chess game review that explains every move, with puzzles from your own games."
 publish_to: 'none'
-version: 1.2.0+11
+version: 1.2.1+12
 
 environment:
   sdk: ^3.11.1

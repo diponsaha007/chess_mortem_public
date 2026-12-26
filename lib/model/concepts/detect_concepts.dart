@@ -25,6 +25,9 @@ import '../move_tags.dart';
 import '../pv_line.dart' show sanOf;
 import 'board_concepts.dart';
 import 'concept.dart';
+import 'ranker.dart' show readsAsSlip;
+import 'slip_claims.dart' show takesUnanswered;
+import 'slip_lines.dart';
 
 /// The game's next move, when it was played and searched: what taking an
 /// offered piece runs into. [replyUci] is the engine's line after it, and
@@ -135,9 +138,17 @@ class ConceptInput {
 /// detection order (never a ranking).
 List<Concept> detectConcepts(ConceptInput input) {
   final out = <Concept>{};
-  void add(ConceptKind kind, Frame frame, Square? object, String evidence) {
+  void add(
+    ConceptKind kind,
+    Frame frame,
+    Square? object,
+    String evidence, [
+    Roles? roles,
+  ]) {
     if (kind.frames.contains(frame)) {
-      out.add(Concept(kind, frame, object: object, evidence: evidence));
+      out.add(
+        Concept(kind, frame, object: object, evidence: evidence, roles: roles),
+      );
     }
   }
 
@@ -184,14 +195,20 @@ List<Concept> detectConcepts(ConceptInput input) {
           when input.betterUci.isNotEmpty &&
               input.isEngineMove &&
               _playsOn(before, input.played, f):
-        add(f.kind, Frame.does, f.object, f.evidence);
+        add(f.kind, Frame.does, f.object, f.evidence, f.roles);
       // What the move leaves behind is read from the opponent's side.
       case _ when _ownWeakness(f, _settled(after, reply), mover):
-        add(f.kind, Frame.allows, f.object, f.evidence);
+        add(f.kind, Frame.allows, f.object, f.evidence, f.roles);
       case ConceptKind.mateThreat:
-        add(f.kind, Frame.threatens, f.object, f.evidence);
+        add(f.kind, Frame.threatens, f.object, f.evidence, f.roles);
       case ConceptKind.checkmate when !after.isCheckmate:
-        add(f.kind, Frame.allows, f.object, f.evidence); // an unmet mate
+        add(
+          f.kind,
+          Frame.allows,
+          f.object,
+          f.evidence,
+          f.roles,
+        ); // an unmet mate
       // A pawn one step from queening THREATENS to promote; only a
       // promotion DOES it.
       case ConceptKind.promotion:
@@ -203,10 +220,11 @@ List<Concept> detectConcepts(ConceptInput input) {
           promotes ? Frame.does : Frame.threatens,
           f.object,
           f.evidence,
+          f.roles,
         );
       default:
-        add(f.kind, Frame.does, f.object, f.evidence);
-        add(f.kind, Frame.threatens, f.object, f.evidence);
+        add(f.kind, Frame.does, f.object, f.evidence, f.roles);
+        add(f.kind, Frame.threatens, f.object, f.evidence, f.roles);
     }
   }
   _makesRoomToDouble(input, after, reply, add);
@@ -227,7 +245,10 @@ List<Concept> detectConcepts(ConceptInput input) {
   }
   if (mate != null && mate > 0 && !after.isCheckmate) {
     final onBoard = 'mate in $mate is on the board';
-    add(ConceptKind.matingNet, Frame.does, null, onBoard);
+    // A net is tightened only where the mate was there already.
+    if (mateAgainst != null && mateAgainst > 0) {
+      add(ConceptKind.matingNet, Frame.does, null, onBoard);
+    }
     add(ConceptKind.checkmate, Frame.does, null, onBoard);
   }
 
@@ -253,6 +274,37 @@ List<Concept> detectConcepts(ConceptInput input) {
       // A piece with no square that the better move merely attacks was
       // trapped already; only the line's reading says the move traps it.
       if (f.kind == ConceptKind.trappedPiece) continue;
+      // A pawn one step from queening has not promoted: the line
+      // (_lineEvents) says so if it does.
+      if (f.kind == ConceptKind.promotion &&
+          (better as NormalMove).promotion == null) {
+        continue;
+      }
+      // An exchange that looks even, but nobody takes back: it was won.
+      if (f.kind == ConceptKind.evenTrade &&
+          takesUnanswered(before, input.betterUci)) {
+        add(
+          ConceptKind.winMaterial,
+          Frame.better,
+          f.object,
+          'the better move: takes it and the line never takes back',
+          f.roles,
+        );
+        continue;
+      }
+      // Queen takes queen, and the other queen falls: a trade, not a gain.
+      if ((f.kind == ConceptKind.captureFree ||
+              f.kind == ConceptKind.winMaterial) &&
+          _tradesElsewhere(before, input.betterUci)) {
+        final traded = capturedSquare(before, better)!;
+        add(
+          ConceptKind.evenTrade,
+          Frame.better,
+          traded,
+          'the better move: trades the ${before.board.roleAt(traded)!.name}s',
+          f.roles,
+        );
+      }
       // Damage to the mover's own pawns is no reason to play it ("gxf4,
       // isolating the pawn on h3" of White's own h-pawn).
       if (_structureKinds.contains(f.kind) &&
@@ -263,7 +315,13 @@ List<Concept> detectConcepts(ConceptInput input) {
           )) {
         continue;
       }
-      add(f.kind, Frame.better, f.object, 'the better move: ${f.evidence}');
+      add(
+        f.kind,
+        Frame.better,
+        f.object,
+        'the better move: ${f.evidence}',
+        f.roles,
+      );
     }
     _fromReading(
       input.tags.missed,
@@ -323,7 +381,7 @@ List<Concept> detectConcepts(ConceptInput input) {
               _ => f.kind,
             };
       if (kind != null) {
-        add(kind, Frame.allows, f.object, 'the reply: ${f.evidence}');
+        add(kind, Frame.allows, f.object, 'the reply: ${f.evidence}', f.roles);
       }
     }
   }
@@ -367,6 +425,14 @@ List<Concept> detectConcepts(ConceptInput input) {
   for (final frame in Frame.values) {
     if (frame == Frame.better && input.isEngineMove) continue;
     add(ConceptKind.genericQuality, frame, null, 'the verdict alone');
+  }
+  if (readsAsSlip(input)) {
+    // Read from both lines, so said over what one move showed of the same.
+    for (final c in slipLineConcepts(input)) {
+      out
+        ..remove(c)
+        ..add(c);
+    }
   }
   return out.toList();
 }
@@ -433,7 +499,8 @@ void _perpetual(
   if (!input.isEngineMove &&
       input.drawBefore &&
       drop >= _perpetualGiveUp &&
-      isPerpetualLine(input.before, input.betterUci, mover, minChecks: 3)) {
+      (isPerpetualLine(input.before, input.betterUci, mover, minChecks: 3) ||
+          _checksRepeat(input.before, input.betterUci, mover))) {
     add(
       ConceptKind.perpetualCheck,
       Frame.better,
@@ -442,6 +509,23 @@ void _perpetual(
     );
   }
 }
+
+/// Whether [checker] checks on every move of the line until a position in it
+/// stands again: two checks are enough to see that they never end.
+bool _checksRepeat(Position start, List<String> pvUci, Side checker) {
+  if (!isPerpetualLine(start, pvUci, checker)) return false;
+  final seen = {_placing(start)};
+  var position = start;
+  for (final uci in pvUci) {
+    final move = Move.parse(uci);
+    if (move == null || !position.isLegal(move)) return false;
+    position = position.play(move);
+    if (!seen.add(_placing(position))) return true;
+  }
+  return false;
+}
+
+String _placing(Position p) => '${p.board.fen} ${p.turn.name}';
 
 /// Winning chances a move must give up (or miss) for a perpetual to be what
 /// it allowed: the Inaccuracy threshold.
@@ -685,7 +769,7 @@ void _laterTactics(
   Position start,
   List<String> pvUci,
   Frame frame,
-  void Function(ConceptKind, Frame, Square?, String) add,
+  void Function(ConceptKind, Frame, Square?, String, [Roles?]) add,
 ) {
   if (pvUci.length < 3) return;
   var position = start;
@@ -705,12 +789,29 @@ void _laterTactics(
   };
   for (final f in moveConcepts(position, move, followUp: _parse(pvUci, 3))) {
     if (tactics.contains(f.kind)) {
-      add(f.kind, frame, f.object, 'later in the line: ${f.evidence}');
+      add(f.kind, frame, f.object, 'later in the line: ${f.evidence}', f.roles);
     }
   }
 }
 
-/// Promotions and mates further down a line, for the side playing it.
+/// Whether the line takes a queen or a rook and loses one like it on another
+/// square at once.
+bool _tradesElsewhere(Position start, List<String> pvUci) {
+  final move = _parse(pvUci, 0), answer = _parse(pvUci, 1);
+  if (move == null || !start.isLegal(move) || answer == null) return false;
+  final taken = capturedSquare(start, move);
+  final after = start.play(move);
+  if (taken == null || !after.isLegal(answer)) return false;
+  final back = capturedSquare(after, answer);
+  final role = start.board.roleAt(taken);
+  return back != null &&
+      back != landingSquare(start, move) &&
+      (role == Role.queen || role == Role.rook) &&
+      after.board.roleAt(back) == role;
+}
+
+/// Promotions and mates further down a line, for the side playing it. A pawn
+/// that runs home counts further on than a mate, if it is not taken there.
 void _lineEvents(
   Position start,
   List<String> pvUci,
@@ -719,12 +820,15 @@ void _lineEvents(
   void Function(ConceptKind, Frame, Square?, String) add,
 ) {
   var position = start;
-  for (final uci in pvUci.take(6)) {
+  for (final (ply, uci) in pvUci.take(10).indexed) {
     final move = Move.parse(uci);
     if (move == null || !position.isLegal(move)) return;
     final mover = position.turn;
     position = position.play(move);
-    if (mover == side && move is NormalMove && move.promotion != null) {
+    if (mover == side &&
+        move is NormalMove &&
+        move.promotion != null &&
+        (ply < 4 || !_takes(_parse(pvUci, ply + 1), move.to))) {
       add(
         ConceptKind.promotion,
         frame,
@@ -733,7 +837,7 @@ void _lineEvents(
       );
     }
     if (position.isCheckmate) {
-      if (mover == side) {
+      if (mover == side && ply < 6) {
         add(ConceptKind.checkmate, frame, null, 'the line mates');
       }
       return;

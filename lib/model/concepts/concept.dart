@@ -27,7 +27,7 @@ const _doesBetter = {Frame.does, Frame.better};
 enum ConceptKind {
   checkmate('checkmate', _all),
   backRankMate('back_rank_mate', {...Frame.values}),
-  mateThreat('mate_threat', {Frame.threatens, Frame.allows}),
+  mateThreat('mate_threat', {Frame.threatens, Frame.allows, Frame.better}),
   check('check', {Frame.does}),
   hangingPiece('hanging_piece', {Frame.allows}),
   captureFree('capture_free', _doesBetter),
@@ -48,9 +48,9 @@ enum ConceptKind {
   attackTrappedPiece('attack_trapped_piece', {...Frame.values}),
   removeDefender('remove_defender', _all),
   pileOn('pile_on', {Frame.does}),
-  attackPiece('attack_piece', {Frame.does, Frame.threatens}),
+  attackPiece('attack_piece', {Frame.does, Frame.better, Frame.threatens}),
   pawnKick('pawn_kick', _all),
-  gainTempo('gain_tempo', _doesBetter),
+  gainTempo('gain_tempo', _all),
   escapeAttack('escape_attack', _doesBetter),
   defendHanging('defend_hanging', _doesBetter),
   removeAttacker('remove_attacker', {Frame.does}),
@@ -85,10 +85,12 @@ enum ConceptKind {
   forcedMove('forced_move', {Frame.does}),
   matingNet('mating_net', {Frame.does}),
   perpetualCheck('perpetual_check', _all),
-  doubleRooks('double_rooks', {Frame.does}),
+  doubleRooks('double_rooks', {Frame.does, Frame.better}),
   stalemate('stalemate', _all),
   repetition('repetition', {Frame.does}),
-  insufficientMaterial('insufficient_material', {Frame.does});
+  insufficientMaterial('insufficient_material', {Frame.does}),
+  pawnStorm('pawn_storm', _all),
+  unpin('unpin', _doesBetter);
 
   const ConceptKind(this.id, this.frames);
 
@@ -99,11 +101,54 @@ enum ConceptKind {
   final Set<Frame> frames;
 }
 
+/// A piece and the square it stands on.
+typedef PlacedPiece = ({Role role, Square square});
+
+/// Every piece a concept involves, by the part it plays. A [Concept.object]
+/// is the ONE piece it is chosen by; a fork has two or more, and the line
+/// names them all. Squares are those right after the move that does it (a
+/// piece it took: where it stood).
+class Roles {
+  const Roles({this.by, this.targets = const [], this.behind, this.defender});
+
+  /// The piece that does it, where it lands; for a discovered attack the
+  /// slider uncovered, not the piece that moved.
+  final PlacedPiece? by;
+
+  /// What it is done to: a fork's targets (the king first, then by value),
+  /// a skewer's front piece and the one behind it, the pinned piece.
+  final List<PlacedPiece> targets;
+
+  /// What a pinned piece is pinned to.
+  final PlacedPiece? behind;
+
+  /// The piece that guarded [targets], or the pinned defender of the one
+  /// taken.
+  final PlacedPiece? defender;
+
+  @override
+  String toString() {
+    String at(PlacedPiece p) => '${p.role.name} ${p.square.name}';
+    return [
+      if (by case final p?) 'by ${at(p)}',
+      if (targets.isNotEmpty) 'targets ${targets.map(at).join(', ')}',
+      if (behind case final p?) 'behind ${at(p)}',
+      if (defender case final p?) 'defender ${at(p)}',
+    ].join('; ');
+  }
+}
+
 /// One detected candidate: a concept in a frame, about [object] (the
 /// TARGET of a tactic, the piece that moved otherwise), with the board fact
 /// that makes it true. Detection never ranks; choosing is `salience.dart`'s job.
 class Concept {
-  const Concept(this.kind, this.frame, {this.object, required this.evidence});
+  const Concept(
+    this.kind,
+    this.frame, {
+    this.object,
+    required this.evidence,
+    this.roles,
+  });
 
   final ConceptKind kind;
   final Frame frame;
@@ -114,6 +159,10 @@ class Concept {
   /// Why it holds, in plain words ("the knight on c3 was attacked by the
   /// pawn on b4 and is safe on e2").
   final String evidence;
+
+  /// Every piece involved, for the concepts that have more than [object];
+  /// null for the rest. Not part of a concept's identity.
+  final Roles? roles;
 
   @override
   bool operator ==(Object other) =>

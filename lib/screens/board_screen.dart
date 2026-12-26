@@ -486,7 +486,7 @@ class _BoardScreenState extends State<BoardScreen> {
         listenable: session,
         builder: (context, _) => ExplanationSheet(
           moveLabel: _moveLabel(node),
-          summaryLine: session.coachLineFor(node),
+          summaryLine: session.coachLineFor(node, full: true),
           openingName: node.openingName,
           status: session.explanationStatus(node),
           explanation: node.explanation?.detail,
@@ -620,7 +620,8 @@ class _BoardScreenState extends State<BoardScreen> {
       session.tree,
       moves: moves,
       // Read by someone else: sides by colour, not "You".
-      coachLineFor: (node) => session.coachLineFor(node, neutral: true),
+      coachLineFor: (node) =>
+          session.coachLineFor(node, neutral: true, full: true),
       appLink: playStoreWebUrl,
     );
     await sharer.share(pgn, subject: _shareSubject);

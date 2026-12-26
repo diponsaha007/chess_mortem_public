@@ -51,10 +51,11 @@ __pycache__/
 # Launch-video renders
 brag-output*/
 
-/docs/
-/dataset/
-/tool/
+/docs
+/store_listing
+/dataset
+/dataset_v2
+/tool
+/.claude
 /AGENTS.md
 /CLAUDE.md
-/RELEASING.md
-/.claude/

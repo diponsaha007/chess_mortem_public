@@ -152,6 +152,42 @@ void main() {
       );
     });
 
+    test('a back-rank mate comes along the rank', () {
+      expect(
+        _detect('6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1', 'Ra8#'),
+        _has(ConceptKind.backRankMate, Frame.does, 'g8'),
+      );
+      // A queen on g7 mates the same king from in front of it.
+      final front = _detect('6k1/8/5K1Q/8/8/8/8/8 w - - 0 1', 'Qg7#');
+      expect(front, _has(ConceptKind.checkmate, Frame.does));
+      expect(front, _lacks(ConceptKind.backRankMate));
+    });
+
+    test('a queen or a rook develops early in the game only', () {
+      String at(int move) =>
+          'r2q1rk1/1b1nbppp/pp1ppn2/8/2P1PP2/N1N1BB2/PP2Q1PP/R4RK1 b - - 4 '
+          '$move';
+      expect(
+        _detect(at(14), 'Qc7'),
+        _has(ConceptKind.developPiece, Frame.does, 'c7'),
+      );
+      expect(_detect(at(36), 'Qc7'), _lacks(ConceptKind.developPiece));
+    });
+
+    test('a mating net is tightened only where a mate was there already', () {
+      List<Concept> found({int? before}) => detectConcepts(
+        ConceptInput(
+          before: _fen('6k1/5ppp/8/8/8/8/8/R3K2R w - - 0 1'),
+          played: const NormalMove(from: Square.e1, to: Square.e2),
+          mateBefore: before,
+          mateAfter: 3,
+        ),
+      );
+      expect(found(before: 4), _has(ConceptKind.matingNet, Frame.does));
+      expect(found(), _lacks(ConceptKind.matingNet));
+      expect(found(), _has(ConceptKind.checkmate, Frame.does));
+    });
+
     test('a move out of check', () {
       expect(
         _detect('4k3/4r3/8/8/8/8/8/4K3 w - - 0 1', 'Kd1'),
@@ -490,6 +526,56 @@ void main() {
     test('without the earlier capture the same rook is free', () {
       final found = _detect('3Q1bk1/8/8/8/8/5N2/7K/4r3 w - - 0 1', 'Nxe1');
       expect(found, _has(ConceptKind.captureFree, Frame.does, 'e1'));
+    });
+  });
+
+  group('pawn storm', () {
+    // White has castled long, Black short.
+    const fen =
+        'r1bqr1k1/1p3pbp/p1n2np1/4p3/3pN1P1/PP3PQ1/1BP4P/2KR1BNR w - - 0 15';
+
+    test('a pawn pushed at the king on its wing', () {
+      expect(_detect(fen, 'h4'), _has(ConceptKind.pawnStorm, Frame.does, 'h4'));
+    });
+
+    test('not on the other wing, nor a single step', () {
+      expect(_detect(fen, 'a4'), _lacks(ConceptKind.pawnStorm));
+      expect(_detect(fen, 'h3'), _lacks(ConceptKind.pawnStorm));
+    });
+
+    test("not the pawns in front of the mover's own king", () {
+      expect(
+        _detect('r4rk1/ppp2ppp/8/8/8/8/PPP2PPP/R2Q1RK1 w - - 0 15', 'h4'),
+        _lacks(ConceptKind.pawnStorm),
+      );
+    });
+
+    test('not with the queens off', () {
+      expect(
+        _detect('5rk1/5ppp/8/8/8/8/PPP4P/2KR4 w - - 0 15', 'h4'),
+        _lacks(ConceptKind.pawnStorm),
+      );
+    });
+  });
+
+  group('unpin', () {
+    // The bishop on g5 pins the knight on f6 to the queen on d8.
+    const fen =
+        'rnbqkb1r/ppp2ppp/4pn2/3p2B1/2PP4/2N5/PP2PPPP/R2QKBNR b KQkq - 1 4';
+
+    test('a piece put between, or the queen stepping off the line', () {
+      for (final san in ['Be7', 'Qd6']) {
+        expect(
+          _detect(fen, san),
+          _has(ConceptKind.unpin, Frame.does, 'f6'),
+          reason: san,
+        );
+      }
+    });
+
+    test('not while the pin holds, nor when the pinned piece moves', () {
+      expect(_detect(fen, 'Nbd7'), _lacks(ConceptKind.unpin));
+      expect(_detect(fen, 'Ne4'), _lacks(ConceptKind.unpin));
     });
   });
 

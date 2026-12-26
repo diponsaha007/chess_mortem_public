@@ -50,10 +50,11 @@
    "family": "mate",
    "frames": [
     "threatens",
-    "allows"
+    "allows",
+    "better"
    ],
    "object": "none",
-   "definition": "The mover threatens mate next move (threatens), or the move lets the opponent threaten a mate that must be answered (allows).",
+   "definition": "The mover threatens mate next move (threatens), the move lets the opponent threaten a mate that must be answered (allows), or the better move would have threatened one (better).",
    "sentence": "That threatens mate.",
    "detector": {
     "status": "partial",
@@ -373,6 +374,7 @@
    "family": "tempo",
    "frames": [
     "does",
+    "better",
     "threatens"
    ],
    "object": "piece",
@@ -404,6 +406,7 @@
    "family": "tempo",
    "frames": [
     "does",
+    "allows",
     "better"
    ],
    "object": "piece",
@@ -931,7 +934,8 @@
    "id": "double_rooks",
    "family": "activity",
    "frames": [
-    "does"
+    "does",
+    "better"
    ],
    "object": "piece",
    "definition": "Lines up a second rook (or a queen and a rook) on an open or half-open file, or clears the square so the next move in the engine line does.",
@@ -983,6 +987,37 @@
    "detector": {
     "status": "existing",
     "where": "dartchess isInsufficientMaterial"
+   }
+  },
+  {
+   "id": "pawn_storm",
+   "family": "king",
+   "frames": [
+    "does",
+    "allows",
+    "better"
+   ],
+   "object": "piece",
+   "definition": "A pawn advances on the wing where the enemy king stands, to open lines against it, while the mover's own king is not behind that pawn. ALLOWS when the reply starts such an advance.",
+   "sentence": "That pushes the pawn at the enemy king.",
+   "detector": {
+    "status": "existing",
+    "where": "board_concepts.dart"
+   }
+  },
+  {
+   "id": "unpin",
+   "family": "tactic",
+   "frames": [
+    "does",
+    "better"
+   ],
+   "object": "piece",
+   "definition": "A piece of the mover's that was pinned no longer is: the piece behind it steps away, something is put between, or the pinning piece is driven off or taken. Moving the pinned piece itself is not it.",
+   "sentence": "That unpins the {piece}.",
+   "detector": {
+    "status": "existing",
+    "where": "board_concepts.dart"
    }
   }
  ]

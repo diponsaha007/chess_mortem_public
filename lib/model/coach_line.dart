@@ -1,5 +1,5 @@
-/// The realizer: ONE chosen [Concept] as ONE sentence, from templates keyed
-/// by frame × concept. The plain voice is short and declarative; a seed
+/// The realizer: a chosen [Concept] as ONE sentence, from templates keyed
+/// by frame × concept, and a slip's other half as a second. The plain voice is short and declarative; a seed
 /// varies its wording, and the playful layer (`coach_flavor.dart`) adds a
 /// reaction at the big moments.
 ///
@@ -15,11 +15,12 @@ import 'classification.dart';
 import 'coach_flavor.dart';
 import 'concepts/concept.dart';
 import 'concepts/detect_concepts.dart';
+import 'concepts/next_fact.dart';
 import 'concepts/node_concepts.dart';
 import 'concepts/salience.dart';
 import 'game_phase.dart';
 import 'game_tree.dart';
-import 'material_balance.dart' show materialFor;
+import 'material_balance.dart' show materialFor, valueOf;
 import 'move_facts.dart' show capturedSquare, castlingSide, landingSquare;
 import 'move_tags.dart' show describeRoles, tacticSummaryLine;
 import 'opening_key.dart' show fnv1a63;
@@ -27,12 +28,15 @@ import 'pv_line.dart';
 import 'sides.dart';
 
 /// The concept line for [input]: the concept `chooseConcept` picks, with
-/// the companions `companionsFor` allows it, as [coachSentence] says it.
+/// the companions `companionsFor` allows it, as [coachSentence] says it, and
+/// a slip's other half (`nextFact`) where both fit the coach bar. [full]
+/// keeps both whatever their length, for a page with room.
 String conceptLine(
   ConceptInput input, {
   Side? userSide,
   int? seed,
   bool playful = false,
+  bool full = false,
 }) {
   final found = detectConcepts(input);
   final pick = chooseConcept(input, found);
@@ -43,13 +47,16 @@ String conceptLine(
     seed: seed,
     playful: playful,
     companions: companionsFor(input, pick, found),
+    next: nextFact(input, [pick], found),
+    full: full,
   );
 }
 
 /// The line for [concept], chosen for [input]. [userSide] turns "White" /
 /// "Black" into "You" / "Your opponent". [seed] picks among wordings (null:
 /// always the first), [playful] adds a reaction when the line names a big
-/// moment, and [companions] may join the sentence.
+/// moment, and [companions] may join the sentence. [next] is said in a
+/// sentence of its own if the two fit the coach bar, or always when [full].
 String coachSentence(
   Concept concept,
   ConceptInput input, {
@@ -57,19 +64,60 @@ String coachSentence(
   int? seed,
   bool playful = false,
   Companions companions = noCompanions,
+  Concept? next,
+  bool full = false,
 }) {
   final line = _Line(concept, input, userSide, seed);
   final (:plain, :concrete) = _plainSentence(line, companions);
-  if (!playful) return plain;
+  String both(String first) =>
+      _withNext(line, first, next, companions, full: full);
+  if (!playful) return both(plain);
   final reaction = _reaction(line, concrete: concrete);
-  if (reaction == null) return plain;
+  if (reaction == null) return both(plain);
   final slots = FlavorSlots(
     voice: reaction.voice,
     side: sideName(line.mover),
     piece: line.piece,
     betterSan: line.betterSan,
   );
-  return flavor(plain, reaction.moment, slots, seed ?? 0);
+  return both(flavor(plain, reaction.moment, slots, seed ?? 0));
+}
+
+/// [first], the sentence of [line], with the sentence of [next], a slip's
+/// other half: what the move allows, then what was better, since "This lets
+/// …" after a better move would read as that move's doing. [first] alone
+/// where the two are too long for the coach bar, unless [full].
+String _withNext(
+  _Line line,
+  String first,
+  Concept? next,
+  Companions companions, {
+  required bool full,
+}) {
+  if (next == null) return first;
+  final other = line.about(next);
+  var second = _plainSentence(other, noCompanions).plain;
+  final piece = other.piece;
+  // "leaves the pawn on g5 hanging. Better was f6, defending it."
+  if (next.kind == ConceptKind.defendHanging &&
+      next.object == line.concept.object &&
+      piece != null &&
+      first.contains(piece) &&
+      line.pieces == null) {
+    second = second.replaceFirst(piece, 'it');
+  }
+  String join(String said) =>
+      next.frame == Frame.allows ? '$second $said' : '$said $second';
+  final text = join(first);
+  if (full || text.length <= maxFlavoredLength) return text;
+  // The other half is worth more than what rides on the first.
+  final bare = _plainSentence(line, noCompanions).plain;
+  final shorter = join(bare);
+  return companions != noCompanions &&
+          first.contains(_plainSentence(line, companions).plain) &&
+          shorter.length <= maxFlavoredLength
+      ? shorter
+      : first;
 }
 
 /// The reaction to [input]'s concept line, or null where the line stays
@@ -89,7 +137,8 @@ CoachReaction? conceptReaction(
 
 /// The sentence without a reaction, and whether it names a concrete event
 /// (false: the generic line). Companions join while it stays short enough
-/// for the coach bar: the paired idea is dropped first, then the check.
+/// for the coach bar: the paired idea first loses its squares ("and forks the
+/// king and the rook"), then goes, then the check.
 ({String plain, bool concrete}) _plainSentence(
   _Line line,
   Companions companions, {
@@ -101,12 +150,13 @@ CoachReaction? conceptReaction(
     if (praised != null) return praised;
   }
   String? concrete;
-  for (final extra in [
-    companions,
-    (withCheck: companions.withCheck, also: null),
-    noCompanions,
+  for (final (extra, brief) in [
+    (companions, false),
+    (companions, true),
+    ((withCheck: companions.withCheck, also: null), false),
+    (noCompanions, false),
   ]) {
-    concrete = _special(line) ?? _framed(line, extra);
+    concrete = _special(line) ?? _framed(line, extra, brief: brief);
     if (concrete == null || concrete.length <= budget) break;
   }
   final text = concrete ?? _generic(line);
@@ -148,14 +198,22 @@ CoachReaction? _reaction(_Line line, {required bool concrete}) {
 }
 
 class _Line {
-  _Line(this.concept, this.input, this.userSide, this.seed)
-    : mover = input.before.turn,
-      after = input.before.play(input.played);
+  _Line(
+    this.concept,
+    this.input,
+    this.userSide,
+    this.seed, {
+    this.brief = false,
+  }) : mover = input.before.turn,
+       after = input.before.play(input.played);
 
   final Concept concept;
   final ConceptInput input;
   final Side? userSide;
   final int? seed;
+
+  /// Several pieces are named without their squares, to save room.
+  final bool brief;
   final Side mover;
   final Position after;
 
@@ -275,14 +333,45 @@ class _Line {
     return 'the ${checking ? 'checking ' : ''}${r.name} on ${square.name}';
   }
 
+  /// The pieces the concept hits, named together ("the king and the rook on
+  /// a8", "the rooks on a8 and f8"), or null when it hits fewer than two. Never more than three, and no
+  /// pawn beside two bigger pieces.
+  String? get pieces {
+    var targets = concept.roles?.targets ?? const <PlacedPiece>[];
+    final big = [
+      for (final t in targets)
+        if (t.role != Role.pawn) t,
+    ];
+    if (big.length >= 2) targets = big;
+    if (targets.length < 2) return null;
+    targets = targets.take(3).toList();
+    final role = targets.first.role;
+    if (!brief && targets.every((t) => t.role == role)) {
+      final squares = [for (final t in targets) t.square.name];
+      final end = squares.removeLast();
+      return 'the ${role.name}s on ${squares.join(', ')} and $end';
+    }
+    final names = [
+      for (final t in targets) brief ? 'the ${t.role.name}' : _named(t),
+    ];
+    final last = names.removeLast();
+    return '${names.join(', ')} and $last';
+  }
+
+  /// "the knight on c3"; a side has one king, so it needs no square.
+  static String _named(PlacedPiece p) => p.role == Role.king
+      ? 'the king'
+      : 'the ${p.role.name} on ${p.square.name}';
+
   /// The concept is about the piece the move takes: read it before.
   bool get _isCapture =>
       _captures.contains(kind) ||
       (kind == ConceptKind.exploitPin &&
-          concept.evidence.startsWith('the defender'));
+          concept.evidence.contains('the defender'));
 
   /// The same move and voice, about [other].
-  _Line about(Concept other) => _Line(other, input, userSide, seed);
+  _Line about(Concept other, {bool brief = false}) =>
+      _Line(other, input, userSide, seed, brief: brief);
 
   String? get square => concept.object?.name;
 
@@ -305,8 +394,50 @@ class _Line {
         : null;
   }
 
+  /// The minor piece or rook that takes a bigger hanging piece and is taken
+  /// back at once; null where none is.
+  Role? get takenBack {
+    final reply = input.replyUci;
+    final take = reply.isEmpty ? null : Move.parse(reply.first);
+    final back = reply.length < 2 ? null : Move.parse(reply[1]);
+    if (take is! NormalMove ||
+        back is! NormalMove ||
+        take.to != concept.object ||
+        back.to != take.to) {
+      return null;
+    }
+    final role = after.board.roleAt(take.from);
+    final lost = after.board.roleAt(take.to);
+    return role == null ||
+            lost == null ||
+            valueOf(role) < 3 ||
+            valueOf(role) >= valueOf(lost)
+        ? null
+        : role;
+  }
+
   /// The square a trade or a recapture happens on.
   String? get exchangeSquare => enPassantLanding ?? square;
+
+  /// The piece the better move takes back with, where the played move took
+  /// on the same square: which piece takes is all that sets them apart.
+  String? get otherTaker {
+    if (frame != Frame.better || input.betterUci.isEmpty) return null;
+    final move = Move.parse(input.betterUci.first);
+    final played = input.played;
+    if (move is! NormalMove ||
+        played is! NormalMove ||
+        capturedSquare(input.before, played) != concept.object) {
+      return null;
+    }
+    final role = input.before.board.roleAt(move.from)!;
+    if (role != input.before.board.roleAt(played.from)) {
+      return 'the ${role.name}';
+    }
+    return role == Role.pawn
+        ? 'the ${move.from.file.name}-pawn'
+        : 'the other ${role.name}';
+  }
 }
 
 /// The board once [uci] is played from [start], or null when a move is not
@@ -338,6 +469,8 @@ _Act? _action(_Line l) {
   final piece = l.piece;
   final role = l.role?.name;
   final square = l.square;
+  final pieces = l.pieces ?? piece;
+  final roles = l.concept.roles;
   switch (l.kind) {
     case ConceptKind.checkmate:
       return ('force', 'forces', 'forcing', 'mate');
@@ -348,7 +481,18 @@ _Act? _action(_Line l) {
     case ConceptKind.check:
       return ('give', 'gives', 'giving', 'check');
     case ConceptKind.discoveredCheck:
-      return ('give', 'gives', 'giving', 'a discovered check');
+      final hit = [
+        for (final t in roles?.targets ?? const <PlacedPiece>[])
+          if (t.role != Role.king) _Line._named(t),
+      ];
+      return (
+        'give',
+        'gives',
+        'giving',
+        hit.isEmpty
+            ? 'a discovered check'
+            : 'a discovered check that also hits ${hit.first}',
+      );
     case ConceptKind.captureFree:
       return piece == null
           ? ('win', 'wins', 'winning', 'material')
@@ -389,6 +533,13 @@ _Act? _action(_Line l) {
           l.mover,
         ),
       };
+      if (laterHaulOf(l.input, l.frame) case final later?) {
+        final cost = later.gave.isEmpty
+            ? ''
+            : ' for ${describeRoles(later.gave, definite: false)}';
+        final won = describeRoles(later.won, definite: false);
+        return ('win', 'wins', 'winning', '$won$cost later in the line');
+      }
       final seen = lineCaptures(start, line, side);
       if (seen.isEmpty) return null;
       if (reading != null &&
@@ -402,12 +553,20 @@ _Act? _action(_Line l) {
           describeRoles(reading.won, definite: false),
         );
       }
-      return ('win', 'wins', 'winning', 'material');
+      final haul = haulOf(l.input, l.frame);
+      if (haul == null) return ('win', 'wins', 'winning', 'material');
+      final won = describeRoles(haul.won, definite: false);
+      final cost = haul.gave.isEmpty
+          ? ''
+          : ' for ${describeRoles(haul.gave, definite: false)}';
+      return ('win', 'wins', 'winning', '$won$cost');
     case ConceptKind.capture:
       if (piece == null) return null;
       final ep = l.enPassantLanding == null ? '' : ' en passant';
       return ('take', 'takes', 'taking', '$piece$ep');
     case ConceptKind.recapture:
+      final taker = l.otherTaker;
+      if (taker != null) return ('take', 'takes', 'taking', 'back with $taker');
       final where = l.exchangeSquare;
       return where == null
           ? ('take', 'takes', 'taking', 'back')
@@ -417,12 +576,24 @@ _Act? _action(_Line l) {
       if (l.concept.evidence.contains('offers a trade') && piece != null) {
         return ('offer', 'offers', 'offering', 'a trade with $piece');
       }
+      final swapped = RegExp(
+        r'trades the (\w+s)$',
+      ).firstMatch(l.concept.evidence)?.group(1);
+      if (swapped != null) return ('trade', 'trades', 'trading', swapped);
       final where = l.exchangeSquare;
       return where == null
           ? ('offer', 'offers', 'offering', 'an even trade')
           : ('trade', 'trades', 'trading', 'evenly on $where');
     case ConceptKind.tradeWhenAhead:
-      return ('trade', 'trades', 'trading', 'pieces while ahead');
+      final pair = RegExp(
+        r'trades (queens|rooks) ',
+      ).firstMatch(l.concept.evidence);
+      return (
+        'trade',
+        'trades',
+        'trading',
+        '${pair?.group(1) ?? 'pieces'} while ahead',
+      );
     case ConceptKind.sacrifice:
       return piece == null
           ? ('give', 'gives', 'giving', 'up material for the attack')
@@ -433,24 +604,32 @@ _Act? _action(_Line l) {
           ? ('offer', 'offers', 'offering', 'a pawn as a gambit')
           : ('offer', 'offers', 'offering', '$piece as a gambit');
     case ConceptKind.fork:
-      return piece == null
+      return pieces == null
           ? ('fork', 'forks', 'forking', 'two pieces')
-          : ('fork', 'forks', 'forking', piece);
+          : ('fork', 'forks', 'forking', pieces);
     case ConceptKind.pin:
       return piece == null
           ? ('pin', 'pins', 'pinning', 'a piece')
-          : ('pin', 'pins', 'pinning', piece);
+          : (
+              'pin',
+              'pins',
+              'pinning',
+              switch (roles?.behind) {
+                null => piece,
+                final behind => '$piece to ${_Line._named(behind)}',
+              },
+            );
     case ConceptKind.exploitPin:
-      if (piece != null && l.concept.evidence.startsWith('the defender')) {
+      if (piece != null && l.concept.evidence.contains('the defender')) {
         return ('take', 'takes', 'taking', '$piece, whose defender is pinned');
       }
       return role == null
           ? ('exploit', 'exploits', 'exploiting', 'a pin')
           : ('attack', 'attacks', 'attacking', 'the pinned $role on $square');
     case ConceptKind.skewer:
-      return piece == null
+      return pieces == null
           ? ('skewer', 'skewers', 'skewering', 'two pieces')
-          : ('skewer', 'skewers', 'skewering', piece);
+          : ('skewer', 'skewers', 'skewering', pieces);
     case ConceptKind.discoveredAttack:
       return piece == null
           ? ('unleash', 'unleashes', 'unleashing', 'a discovered attack')
@@ -458,7 +637,7 @@ _Act? _action(_Line l) {
               'unleash',
               'unleashes',
               'unleashing',
-              'a discovered attack on $piece',
+              'a discovered attack on $pieces',
             );
     case ConceptKind.trappedPiece:
       return piece == null ? null : ('trap', 'traps', 'trapping', piece);
@@ -472,12 +651,12 @@ _Act? _action(_Line l) {
       }
       // Only a capture removes the defender; chasing it only attacks it.
       return l.concept.evidence.contains('takes the defender')
-          ? ('remove', 'removes', 'removing', 'the defender of $piece')
-          : ('attack', 'attacks', 'attacking', 'the defender of $piece');
+          ? ('remove', 'removes', 'removing', 'the defender of $pieces')
+          : ('attack', 'attacks', 'attacking', 'the defender of $pieces');
     case ConceptKind.pileOn:
       return piece == null ? null : ('pile', 'piles', 'piling', 'up on $piece');
     case ConceptKind.attackPiece:
-      return piece == null ? null : ('attack', 'attacks', 'attacking', piece);
+      return pieces == null ? null : ('attack', 'attacks', 'attacking', pieces);
     case ConceptKind.pawnKick:
       return piece == null
           ? null
@@ -485,18 +664,28 @@ _Act? _action(_Line l) {
     case ConceptKind.gainTempo:
       return piece == null
           ? ('gain', 'gains', 'gaining', 'time')
-          : ('gain', 'gains', 'gaining', 'time by attacking $piece');
+          // Hitting a pawn wins no time from a piece.
+          : l.frame == Frame.better && role == Role.pawn.name
+          ? ('attack', 'attacks', 'attacking', piece)
+          : ('gain', 'gains', 'gaining', 'time by attacking $pieces');
+    case ConceptKind.escapeAttack || ConceptKind.escapeCheck
+        when l.concept.evidence == betterSquareEvidence:
+      return role == null
+          ? null
+          : ('move', 'moves', 'moving', 'the $role to a better square');
     case ConceptKind.escapeAttack:
       return role == null
           ? null
           : ('move', 'moves', 'moving', 'the $role to safety on $square');
     case ConceptKind.escapeCheck:
-      return ('get', 'gets', 'getting', 'out of check');
+      return l.concept.evidence.endsWith('blocks the check')
+          ? ('block', 'blocks', 'blocking', 'the check')
+          : ('get', 'gets', 'getting', 'out of check');
     case ConceptKind.defendHanging:
       if (piece == null) return null;
       return l.concept.evidence.startsWith('blocks')
           ? ('block', 'blocks', 'blocking', 'the attack on $piece')
-          : ('defend', 'defends', 'defending', piece);
+          : ('defend', 'defends', 'defending', pieces!);
     case ConceptKind.removeAttacker:
       return piece == null
           ? null
@@ -509,9 +698,14 @@ _Act? _action(_Line l) {
           ? ('stop', 'stops', 'stopping', 'the mate on $stopped')
           : ('parry', 'parries', 'parrying', 'the mating threat');
     case ConceptKind.castle:
-      final side = l.frame == Frame.does
-          ? castlingSide(l.input.before, l.input.played)
-          : null;
+      final move = switch (l.frame) {
+        Frame.does => l.input.played,
+        Frame.better when l.input.betterUci.isNotEmpty => Move.parse(
+          l.input.betterUci.first,
+        ),
+        _ => null,
+      };
+      final side = move == null ? null : castlingSide(l.input.before, move);
       return side == null
           ? ('castle', 'castles', 'castling', '')
           : ('castle', 'castles', 'castling', '${side.name}side');
@@ -624,14 +818,29 @@ _Act? _action(_Line l) {
         return ('stop', 'stops', 'stopping', 'the passed pawn');
       }
       // Taking it is how this move stops it.
+      final move = l.frame == Frame.better
+          ? Move.parse(l.input.betterUci.first)
+          : l.input.played;
       final takes =
-          l.frame == Frame.does &&
-          capturedSquare(l.input.before, l.input.played) == l.concept.object;
+          (l.frame == Frame.does || l.frame == Frame.better) &&
+          move != null &&
+          capturedSquare(l.input.before, move) == l.concept.object;
       return takes
           ? ('take', 'takes', 'taking', 'the passed pawn on $square')
           : ('stop', 'stops', 'stopping', 'the passed pawn on $square');
     case ConceptKind.pawnChainAttack:
       return ('strike', 'strikes', 'striking', 'at the pawn chain');
+    case ConceptKind.pawnStorm:
+      return square == null
+          ? ('push', 'pushes', 'pushing', 'the pawns at the enemy king')
+          : (
+              'push',
+              'pushes',
+              'pushing',
+              'the ${square[0]}-pawn toward the enemy king',
+            );
+    case ConceptKind.unpin:
+      return piece == null ? null : ('unpin', 'unpins', 'unpinning', piece);
     case ConceptKind.pawnChainCreate:
       return ('build', 'builds', 'building', 'a pawn chain');
     case ConceptKind.promotion:
@@ -728,11 +937,34 @@ String? _special(_Line l) {
       // The piece that captured, taken back for more than it took.
       final taken = capturedSquare(l.input.before, l.input.played);
       final role = l.role;
-      if (taken != null &&
-          role != null &&
-          l.concept.object == landingSquare(l.input.before, l.input.played)) {
+      final moved =
+          l.concept.object == landingSquare(l.input.before, l.input.played);
+      final taker = l.takenBack;
+      if (taker != null && role != null) {
+        // Taken for less, but not for nothing.
+        if (!moved) {
+          return 'This lets ${l.who(l.mover.opposite)} win $piece '
+              'for the ${taker.name}.';
+        }
+        final first = taken == null
+            ? null
+            : l.input.before.board.roleAt(taken)!;
+        final what = switch (first) {
+          null => 'a ${taker.name}',
+          Role.pawn => 'a ${taker.name} and a pawn',
+          _ => 'the ${first.name} and a ${taker.name}',
+        };
+        return 'This gives the ${role.name} for $what.';
+      }
+      if (taken != null && role != null && moved) {
         final got = l.input.before.board.roleAt(taken)!;
-        final what = got == Role.pawn ? 'a pawn' : 'the ${got.name}';
+        // A second pawn the engine's line takes at once is counted too.
+        final next = lineCaptures(l.after, l.input.replyUci, l.mover, plies: 2);
+        final what = got != Role.pawn
+            ? 'the ${got.name}'
+            : next.length == 1 && next.single == Role.pawn
+            ? 'two pawns'
+            : 'a pawn';
         return 'This gives the ${role.name} for $what.';
       }
       return 'This leaves $piece hanging.';
@@ -780,6 +1012,10 @@ String? _special(_Line l) {
       return '${l.who(l.mover)} ${you ? 'sacrifice' : 'sacrifices'} '
           '$piece${_payoff(l, you)}.';
     case ConceptKind.kingExposed:
+      if (l.concept.evidence.endsWith('cannot castle')) {
+        return 'This lets ${l.who(l.mover.opposite)} give a check that costs '
+            '${l.who(l.mover)} the right to castle.';
+      }
       return "This weakens the king's cover.";
     case ConceptKind.passivePiece:
       final role = l.role;
@@ -870,7 +1106,7 @@ String? _mateSquare(String evidence) =>
 
 /// "[who] [act]." in the concept's frame, with [extra]: "with check" on the
 /// clause that names the moved piece, and the paired idea after "and".
-String? _framed(_Line l, Companions extra) {
+String? _framed(_Line l, Companions extra, {bool brief = false}) {
   var act = _action(l);
   if (act == null) return null;
   // A tactic found further down the engine's line, not on this move.
@@ -879,7 +1115,7 @@ String? _framed(_Line l, Companions extra) {
     act = (base, third, ing, '$rest later in the line');
   }
   final also = extra.also;
-  final second = also == null ? null : _action(l.about(also));
+  final second = also == null ? null : _action(l.about(also, brief: brief));
   // Development leads: it names the piece the other idea is about.
   final developsFirst =
       second != null && also!.kind == ConceptKind.developPiece;
@@ -889,13 +1125,21 @@ String? _framed(_Line l, Companions extra) {
 
   // [form] picks the verb: base, third person or -ing.
   String phrase(String Function(_Act) form) {
-    final check = extra.withCheck ? ' with check' : '';
+    // Forking or skewering the king is the check.
+    final saysKing = [lead, ?follow].any((a) => a.$4.startsWith('the king '));
+    final check = extra.withCheck && !saysKing ? ' with check' : '';
     final and = follow == null ? '' : ' and ${clause(follow, form(follow))}';
     var first = clause(lead, form(lead));
     // One "with" is enough: "kicks the rook on e8 with check".
     const pawn = ' with a pawn';
     if (check.isNotEmpty && first.endsWith(pawn)) {
       first = first.substring(0, first.length - pawn.length);
+    }
+    // "taking the pawn on f3 with check, whose defender is pinned".
+    final clauseAt = first.indexOf(', whose ');
+    if (check.isNotEmpty && clauseAt >= 0) {
+      return '${first.substring(0, clauseAt)}$check'
+          '${first.substring(clauseAt)}$and';
     }
     return '$first$check$and';
   }
@@ -1007,12 +1251,14 @@ String _capitalised(String text) =>
 /// once both evals are in, else [moveSummaryLine]. In book it is what the
 /// move does ([bookLine]), or the opening's name when there is nothing
 /// concrete to say. Seeded by the move, so it always reads the same;
-/// [playful] adds reactions, never in book.
+/// [playful] adds reactions, never in book, and [full] says both halves of a
+/// slip whatever their length.
 String coachLine(
   GameNode node, {
   Side? userSide,
   GamePhase phase = GamePhase.middlegame,
   bool playful = true,
+  bool full = false,
 }) {
   if (node.isRoot) return 'Starting position.';
   final input = conceptInputFor(node, phase: phase);
@@ -1028,6 +1274,7 @@ String coachLine(
     userSide: userSide,
     seed: _moveSeed(input),
     playful: playful,
+    full: full,
   );
 }
 
@@ -1071,6 +1318,7 @@ String? bookLine(ConceptInput input, {Side? userSide, int? seed}) {
 ///   taken is "takes", never "wins … for free" (the line wins it back).
 /// - Nearly every move of theory does something a reviewer names, so a
 ///   pick that says nothing gives way to the best-ranked thing it does.
+/// - An even trade is a trade, not the removal of an attacker.
 Concept _bookPick(ConceptInput input, List<Concept> all) {
   final found = [
     for (final c in all)
@@ -1087,6 +1335,15 @@ Concept _bookPick(ConceptInput input, List<Concept> all) {
       if (c.frame == Frame.does &&
           !_saysNothing(c) &&
           passesLineTests(input, c, found)) {
+        pick = c;
+        break;
+      }
+    }
+  }
+  // "Removes the attacker, the pawn on d5" is a trade of pawns in theory.
+  if (pick.kind == ConceptKind.removeAttacker) {
+    for (final c in found) {
+      if (c.frame == Frame.does && c.kind == ConceptKind.evenTrade) {
         pick = c;
         break;
       }

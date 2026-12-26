@@ -725,16 +725,19 @@ class AnalysisSession extends ChangeNotifier {
   /// The ONE line about [node], in the user's voice ("You" / "Your
   /// opponent") when [userSide] is known, unless [neutral] (sides by colour,
   /// for someone else to read). [playful] adds the reaction at big moments;
-  /// the LLM is given the plain line.
+  /// the LLM is given the plain line. [full] says both halves of a slip even
+  /// where they are too long for the coach bar.
   String coachLineFor(
     GameNode node, {
     bool playful = true,
     bool neutral = false,
+    bool full = false,
   }) => coachLine(
     node,
     userSide: neutral ? null : userSide,
     phase: _phaseOf(node),
     playful: playful,
+    full: full,
   );
 
   /// The big moment [node]'s line reacts to, in the same voice, or null:
@@ -788,7 +791,7 @@ class AnalysisSession extends ChangeNotifier {
           node: target,
           before: target.parent!.eval!,
           after: target.eval!,
-          coachLine: coachLineFor(target, playful: false),
+          coachLine: coachLineFor(target, playful: false, full: true),
         ),
       );
       // Another game is open now; its file is not this answer's.

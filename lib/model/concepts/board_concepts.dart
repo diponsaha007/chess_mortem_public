@@ -20,7 +20,21 @@ import '../move_tags.dart' show isTrapped;
 import 'concept.dart';
 
 /// One concept seen on the board, before a frame is given to it.
-typedef Found = ({ConceptKind kind, Square? object, String evidence});
+class Found {
+  const Found({
+    required this.kind,
+    required this.object,
+    required this.evidence,
+    this.roles,
+  });
+
+  final ConceptKind kind;
+  final Square? object;
+  final String evidence;
+
+  /// Every piece involved, where [object] is only one of them.
+  final Roles? roles;
+}
 
 /// What the opponent's last move was, as far as a detector needs it.
 typedef PreviousMove = ({Square to, bool captured});
@@ -51,7 +65,9 @@ List<Found> moveConcepts(
     ..._material(m, previous, earlier),
     ..._tactics(m),
     ..._safety(m),
+    ..._unpins(m),
     ..._king(m, phase),
+    ..._pawnStorm(m),
     ..._pieces(m, phase),
     ..._pawns(m, phase),
   ];
@@ -120,60 +136,97 @@ String _at(Board board, Square square) {
   return 'the ${piece.color.name} ${piece.role.name} on ${square.name}';
 }
 
+/// The piece on [square], named with its square.
+PlacedPiece _placed(Board board, Square square) =>
+    (role: board.roleAt(square)!, square: square);
+
+/// [squares]' pieces in the order a line names them: the king first, then
+/// by value.
+List<PlacedPiece> _ranked(Board board, Iterable<Square> squares) =>
+    [for (final s in squares) _placed(board, s)]..sort(
+      (a, b) => _kingValue(b.role) != _kingValue(a.role)
+          ? _kingValue(b.role).compareTo(_kingValue(a.role))
+          : a.square.compareTo(b.square),
+    );
+
 // ---- Mate and check ----
 
 List<Found> _outcome(_Move m) {
   final found = <Found>[];
   if (m.after.isCheckmate) {
-    found.add((kind: ConceptKind.checkmate, object: null, evidence: 'mate'));
+    found.add(
+      Found(kind: ConceptKind.checkmate, object: null, evidence: 'mate'),
+    );
     final king = m.board.kingOf(m.opponent)!;
-    if (_relativeRank(m.opponent, king) == 0) {
-      found.add((
-        kind: ConceptKind.backRankMate,
-        object: king,
-        evidence: 'mate on the back rank',
-      ));
+    // Only along the rank: a queen on g7 mates a king on g8 too.
+    final along = m.after.checkers.squares.any((s) => s.rank == king.rank);
+    if (along && _relativeRank(m.opponent, king) == 0) {
+      found.add(
+        Found(
+          kind: ConceptKind.backRankMate,
+          object: king,
+          evidence: 'mate on the back rank',
+        ),
+      );
     }
   } else if (m.after.isCheck) {
-    found.add((kind: ConceptKind.check, object: null, evidence: 'gives check'));
+    found.add(
+      Found(kind: ConceptKind.check, object: null, evidence: 'gives check'),
+    );
   }
-  if (m.after.isCheck && !m.after.checkers.has(m.to)) {
-    found.add((
-      kind: ConceptKind.discoveredCheck,
-      object: m.board.kingOf(m.opponent),
-      evidence: 'the check comes from a piece that did not move',
-    ));
+  // A castling rook checks by itself: nothing is uncovered.
+  if (m.after.isCheck && !m.isCastle && !m.after.checkers.has(m.to)) {
+    final king = m.board.kingOf(m.opponent)!;
+    found.add(
+      Found(
+        kind: ConceptKind.discoveredCheck,
+        object: king,
+        evidence: 'the check comes from a piece that did not move',
+        roles: Roles(
+          by: _placed(m.board, m.after.checkers.first!),
+          targets: _ranked(m.board, [king, ..._targets(m)]),
+        ),
+      ),
+    );
   }
   final threat = m.after.isGameOver ? null : _mateInOne(m.after, m.mover);
   if (threat != null) {
-    found.add((
-      kind: ConceptKind.mateThreat,
-      object: null,
-      evidence: 'threatens $threat mate',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.mateThreat,
+        object: null,
+        evidence: 'threatens $threat mate',
+      ),
+    );
   }
   if (m.move case NormalMove(promotion: final Role promoted)) {
-    found.add((
-      kind: ConceptKind.promotion,
-      object: m.to,
-      evidence: 'promotes to a ${promoted.name}',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.promotion,
+        object: m.to,
+        evidence: 'promotes to a ${promoted.name}',
+      ),
+    );
   } else if (m.role == Role.pawn && _relativeRank(m.mover, m.to) == 6) {
     final stop = m.to.offset(m.mover == Side.white ? 8 : -8);
     if (stop != null && !m.board.occupied.has(stop)) {
-      found.add((
-        kind: ConceptKind.promotion,
-        object: m.to,
-        evidence: 'the pawn on ${m.to.name} is one step from promoting',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.promotion,
+          object: m.to,
+          evidence: 'the pawn on ${m.to.name} is one step from promoting',
+        ),
+      );
     }
   }
   if (m.before.legalMoves.values.fold(0, (n, set) => n + set.size) == 1) {
-    found.add((
-      kind: ConceptKind.forcedMove,
-      object: null,
-      evidence: 'the only legal move',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.forcedMove,
+        object: null,
+        evidence: 'the only legal move',
+      ),
+    );
   }
   return found;
 }
@@ -227,89 +280,103 @@ List<Found> _material(
   final takesBackLate = earlier != null && earlier.to == taken;
   if (takesBackLate) {
     final what = _at(m.before.board, taken!);
-    found.add((
-      kind: ConceptKind.capture,
-      object: taken,
-      evidence: 'takes $what',
-    ));
-    found.add((
-      kind: ConceptKind.recapture,
-      object: taken,
-      evidence: 'takes back on ${taken.name}',
-    ));
+    found.add(
+      Found(kind: ConceptKind.capture, object: taken, evidence: 'takes $what'),
+    );
+    found.add(
+      Found(
+        kind: ConceptKind.recapture,
+        object: taken,
+        evidence: 'takes back on ${taken.name}',
+      ),
+    );
     final back = staticExchange(m.board, m.to, m.opponent);
     if (m.takenValue - back > valueOf(earlier.took)) {
-      found.add((
-        kind: ConceptKind.winMaterial,
-        object: taken,
-        evidence:
-            'takes $what, which had taken only '
-            '${earlier.took == Role.pawn ? 'a pawn' : 'a ${earlier.took.name}'}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.winMaterial,
+          object: taken,
+          evidence:
+              'takes $what, which had taken only '
+              '${earlier.took == Role.pawn ? 'a pawn' : 'a ${earlier.took.name}'}',
+        ),
+      );
     }
   } else if (taken != null) {
     final what = _at(m.before.board, taken);
     // What the opponent wins back on the landing square.
     final back = staticExchange(m.board, m.to, m.opponent);
     final net = m.takenValue - back;
-    found.add((
-      kind: ConceptKind.capture,
-      object: taken,
-      evidence: 'takes $what',
-    ));
+    found.add(
+      Found(kind: ConceptKind.capture, object: taken, evidence: 'takes $what'),
+    );
     final recaptures =
         previous != null && previous.captured && previous.to == taken;
     if (recaptures) {
-      found.add((
-        kind: ConceptKind.recapture,
-        object: taken,
-        evidence: 'takes back on ${taken.name}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.recapture,
+          object: taken,
+          evidence: 'takes back on ${taken.name}',
+        ),
+      );
     }
     if (net > 0 && back == 0 && recaptures) {
       // Taking back is never free: the piece just took something.
-      found.add((
-        kind: ConceptKind.winMaterial,
-        object: taken,
-        evidence: 'takes back $what',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.winMaterial,
+          object: taken,
+          evidence: 'takes back $what',
+        ),
+      );
     } else if (net > 0 && back == 0) {
       // Nothing comes back on the square: free.
-      found.add((
-        kind: ConceptKind.captureFree,
-        object: taken,
-        evidence: 'takes $what for free',
-      ));
-      found.add((
-        kind: ConceptKind.winMaterial,
-        object: taken,
-        evidence: 'takes $what for free',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.captureFree,
+          object: taken,
+          evidence: 'takes $what for free',
+        ),
+      );
+      found.add(
+        Found(
+          kind: ConceptKind.winMaterial,
+          object: taken,
+          evidence: 'takes $what for free',
+        ),
+      );
     } else if (net > 0) {
       // Ahead after the exchange, but not by the whole piece. When what
       // comes back is the capturing piece itself, the line can say so: "the
       // rook on b3 for the bishop".
       final costs = back == valueOf(m.role) ? ', for the ${m.role.name}' : '';
-      found.add((
-        kind: ConceptKind.winMaterial,
-        object: taken,
-        evidence: 'takes $what and comes out $net ahead$costs',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.winMaterial,
+          object: taken,
+          evidence: 'takes $what and comes out $net ahead$costs',
+        ),
+      );
     } else if (net == 0 && m.takenValue > 0) {
-      found.add((
-        kind: ConceptKind.evenTrade,
-        object: taken,
-        evidence: 'takes $what, which can be taken back evenly',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.evenTrade,
+          object: taken,
+          evidence: 'takes $what, which can be taken back evenly',
+        ),
+      );
       final ahead =
           materialFor(m.before.board, m.mover) -
           materialFor(m.before.board, m.opponent);
-      if (ahead >= 2) {
-        found.add((
-          kind: ConceptKind.tradeWhenAhead,
-          object: taken,
-          evidence: 'trades while $ahead ahead',
-        ));
+      if (ahead >= 2 && m.before.board.roleAt(taken) != Role.pawn) {
+        found.add(
+          Found(
+            kind: ConceptKind.tradeWhenAhead,
+            object: taken,
+            evidence: 'trades while $ahead ahead',
+          ),
+        );
       }
     }
   } else if (!m.isCastle && m.role != Role.king) {
@@ -322,11 +389,13 @@ List<Found> _material(
     if (m.role != Role.pawn &&
         offers.isNotEmpty &&
         exchangeLoss(m.board, m.to, m.mover) == 0) {
-      found.add((
-        kind: ConceptKind.evenTrade,
-        object: offers.first,
-        evidence: 'offers a trade with ${_at(m.board, offers.first)}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.evenTrade,
+          object: offers.first,
+          evidence: 'offers a trade with ${_at(m.board, offers.first)}',
+        ),
+      );
     }
   }
 
@@ -336,11 +405,13 @@ List<Found> _material(
     capturedValue: m.takenValue,
   ).where((s) => canBeCaptured(m.after, s));
   if (offered.isNotEmpty) {
-    found.add((
-      kind: ConceptKind.sacrifice,
-      object: offered.first,
-      evidence: 'leaves ${_at(m.board, offered.first)} to be taken',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.sacrifice,
+        object: offered.first,
+        evidence: 'leaves ${_at(m.board, offered.first)} to be taken',
+      ),
+    );
   }
   return found;
 }
@@ -354,15 +425,8 @@ List<Found> _tactics(_Move m) {
   final attacked = m.attacksNow.intersect(enemy);
   final attackerValue = valueOf(m.landed.role);
 
-  // Targets: a piece worth more than the attacker, or one that is simply
-  // lost (static exchange). The king counts as a target of a fork.
-  final targets = [
-    for (final s in attacked.squares)
-      if (board.pieceAt(s)!.role == Role.king ||
-          valueOf(board.pieceAt(s)!.role) > attackerValue ||
-          staticExchange(board, s, m.mover) > 0)
-        s,
-  ];
+  final by = _placed(board, m.to);
+  final targets = _targets(m);
   final nonKing = [
     for (final s in targets)
       if (board.pieceAt(s)!.role != Role.king) s,
@@ -379,55 +443,81 @@ List<Found> _tactics(_Move m) {
   // A fork wins a piece: a check that also hits a pawn is a check.
   final hitsPiece = nonKing.any((s) => board.pieceAt(s)!.role != Role.pawn);
   if (targets.length >= 2 && hitsPiece && !answerable) {
-    found.add((
-      kind: ConceptKind.fork,
-      object: _mostValuable(board, nonKing),
-      evidence: 'attacks ${targets.map((s) => _at(board, s)).join(' and ')}',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.fork,
+        object: _mostValuable(board, nonKing),
+        evidence: 'attacks ${targets.map((s) => _at(board, s)).join(' and ')}',
+        roles: Roles(by: by, targets: _ranked(board, targets)),
+      ),
+    );
   }
 
   final before = m.before.board;
+  // The pieces the move newly attacks: with two, the line names both. A pawn
+  // beside a piece is not worth the words.
+  final newly = [
+    for (final s in nonKing)
+      if (!m.attacksBefore.has(s) && board.roleAt(s) != Role.pawn) s,
+  ];
+  final both = newly.length < 2
+      ? null
+      : Roles(by: by, targets: _ranked(board, newly));
   for (final s in nonKing) {
     if (m.attacksBefore.has(s)) continue;
     final target = _at(board, s);
     final wasAttacked = before.attacksTo(s, m.mover).isNotEmpty;
-    found.add((
-      kind: ConceptKind.attackPiece,
-      object: s,
-      evidence: 'attacks $target',
-    ));
-    if (m.taken == null) {
-      found.add((
-        kind: ConceptKind.gainTempo,
+    found.add(
+      Found(
+        kind: ConceptKind.attackPiece,
         object: s,
-        evidence: 'attacks $target, which has to be answered',
-      ));
+        evidence: 'attacks $target',
+        roles: newly.contains(s) ? both : null,
+      ),
+    );
+    if (m.taken == null) {
+      found.add(
+        Found(
+          kind: ConceptKind.gainTempo,
+          object: s,
+          evidence: 'attacks $target, which has to be answered',
+          roles: newly.contains(s) ? both : null,
+        ),
+      );
     }
     if (m.role == Role.pawn && board.pieceAt(s)!.role != Role.pawn) {
-      found.add((
-        kind: ConceptKind.pawnKick,
-        object: s,
-        evidence: 'the pawn attacks $target',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.pawnKick,
+          object: s,
+          evidence: 'the pawn attacks $target',
+        ),
+      );
     }
     if (wasAttacked) {
-      found.add((
-        kind: ConceptKind.pileOn,
-        object: s,
-        evidence: 'adds an attacker to $target',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.pileOn,
+          object: s,
+          evidence: 'adds an attacker to $target',
+        ),
+      );
     }
     if (isTrapped(m.after, s)) {
-      found.add((
-        kind: ConceptKind.attackTrappedPiece,
-        object: s,
-        evidence: '$target has no safe square',
-      ));
-      found.add((
-        kind: ConceptKind.trappedPiece,
-        object: s,
-        evidence: '$target has no safe square',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.attackTrappedPiece,
+          object: s,
+          evidence: '$target has no safe square',
+        ),
+      );
+      found.add(
+        Found(
+          kind: ConceptKind.trappedPiece,
+          object: s,
+          evidence: '$target has no safe square',
+        ),
+      );
     }
   }
   // A pawn kick needs no winning target: any piece a pawn attacks must move.
@@ -437,20 +527,24 @@ List<Found> _tactics(_Move m) {
       if (role == Role.pawn || role == Role.king || nonKing.contains(s)) {
         continue;
       }
-      found.add((
-        kind: ConceptKind.pawnKick,
-        object: s,
-        evidence: 'the pawn attacks ${_at(board, s)}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.pawnKick,
+          object: s,
+          evidence: 'the pawn attacks ${_at(board, s)}',
+        ),
+      );
     }
     // A lever: the pawn now attacks an enemy pawn.
     final pawns = attacked.intersect(board.pawns);
     if (pawns.first case final Square lever) {
-      found.add((
-        kind: ConceptKind.pawnChainAttack,
-        object: lever,
-        evidence: 'the pawn strikes at ${_at(board, lever)}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.pawnChainAttack,
+          object: lever,
+          evidence: 'the pawn strikes at ${_at(board, lever)}',
+        ),
+      );
     }
   }
 
@@ -462,21 +556,47 @@ List<Found> _tactics(_Move m) {
       if ((_captureGain(m.after, front, m.to) ?? 0) > 0) continue;
       final frontValue = _kingValue(board.pieceAt(front)!.role);
       final backValue = _kingValue(board.pieceAt(back)!.role);
-      if ((backValue > frontValue && backValue > attackerValue ||
+      // A rook with nothing guarding it is worth taking for a rook.
+      final loose =
+          backValue == attackerValue &&
+          board.roleAt(front) != Role.pawn &&
+          board.pieceAt(back)!.role == Role.rook &&
+          board
+              .attacksTo(
+                back,
+                m.opponent,
+                occupied: board.occupied.withoutSquare(front),
+              )
+              .withoutSquare(front)
+              .isEmpty;
+      if ((backValue > frontValue && (backValue > attackerValue || loose) ||
               board.pieceAt(back)!.role == Role.king) &&
           _pinHolds(board, front, m.to)) {
-        found.add((
-          kind: ConceptKind.pin,
-          object: front,
-          evidence: 'pins ${_at(board, front)} to ${_at(board, back)}',
-        ));
+        found.add(
+          Found(
+            kind: ConceptKind.pin,
+            object: front,
+            evidence: 'pins ${_at(board, front)} to ${_at(board, back)}',
+            roles: Roles(
+              by: by,
+              targets: [_placed(board, front)],
+              behind: _placed(board, back),
+            ),
+          ),
+        );
       } else if (frontValue > backValue &&
           board.pieceAt(back)!.role != Role.pawn) {
-        found.add((
-          kind: ConceptKind.skewer,
-          object: back,
-          evidence: 'skewers ${_at(board, front)} and ${_at(board, back)}',
-        ));
+        found.add(
+          Found(
+            kind: ConceptKind.skewer,
+            object: back,
+            evidence: 'skewers ${_at(board, front)} and ${_at(board, back)}',
+            roles: Roles(
+              by: by,
+              targets: [_placed(board, front), _placed(board, back)],
+            ),
+          ),
+        );
       }
     }
   }
@@ -485,25 +605,40 @@ List<Found> _tactics(_Move m) {
   // the moved piece makes itself is the pin, read above.
   final pinned = _pinnedPieces(board, m.opponent, except: m.to);
   for (final s in attacked.squares) {
-    if (pinned.contains(s)) {
-      found.add((
-        kind: ConceptKind.exploitPin,
-        object: s,
-        evidence: 'attacks ${_at(board, s)}, which is pinned',
-      ));
+    if (pinned[s] case final Square behind) {
+      found.add(
+        Found(
+          kind: ConceptKind.exploitPin,
+          object: s,
+          evidence: 'attacks ${_at(board, s)}, which is pinned',
+          roles: Roles(
+            by: by,
+            targets: [_placed(board, s)],
+            behind: _placed(board, behind),
+          ),
+        ),
+      );
     }
   }
   final taken = m.taken;
   if (taken != null) {
     final defenders = m.before.board.attacksTo(taken, m.opponent);
-    if (defenders.squares.any(
-      _pinnedPieces(m.before.board, m.opponent).contains,
-    )) {
-      found.add((
-        kind: ConceptKind.exploitPin,
-        object: taken,
-        evidence: 'the defender of ${taken.name} is pinned',
-      ));
+    final held = defenders.squares
+        .where(_pinnedPieces(m.before.board, m.opponent).containsKey)
+        .firstOrNull;
+    if (held != null) {
+      found.add(
+        Found(
+          kind: ConceptKind.exploitPin,
+          object: taken,
+          evidence: 'the defender of ${taken.name} is pinned',
+          roles: Roles(
+            by: by,
+            targets: [_placed(m.before.board, taken)],
+            defender: _placed(m.before.board, held),
+          ),
+        ),
+      );
     }
   }
 
@@ -520,17 +655,23 @@ List<Found> _tactics(_Move m) {
       s,
       board.occupied,
     ).diff(attacks(slider, s, m.before.board.occupied)).intersect(enemy);
-    for (final t in gained.squares) {
-      final role = board.pieceAt(t)!.role;
-      if (role == Role.king) continue; // discovered check, above
-      if (valueOf(role) > valueOf(slider.role) ||
-          staticExchange(board, t, m.mover) > 0) {
-        found.add((
+    final hit = [
+      for (final t in gained.squares)
+        // A king uncovered on is a discovered check, above.
+        if (board.roleAt(t) != Role.king &&
+            (valueOf(board.roleAt(t)!) > valueOf(slider.role) ||
+                staticExchange(board, t, m.mover) > 0))
+          t,
+    ];
+    for (final t in hit) {
+      found.add(
+        Found(
           kind: ConceptKind.discoveredAttack,
           object: t,
           evidence: 'uncovers ${_at(board, s)} onto ${_at(board, t)}',
-        ));
-      }
+          roles: Roles(by: _placed(board, s), targets: _ranked(board, hit)),
+        ),
+      );
     }
   }
 
@@ -542,17 +683,28 @@ List<Found> _tactics(_Move m) {
   };
   for (final d in chased) {
     final gone = board.removePieceAt(d);
-    for (final s in enemy.squares) {
-      if (s == d || board.pieceAt(s)!.role == Role.king) continue;
-      if (!board.attacksTo(s, m.opponent).has(d)) continue;
-      if (staticExchange(board, s, m.mover) <= 0 &&
-          staticExchange(gone, s, m.mover) > 0) {
-        found.add((
+    final guarded = [
+      for (final s in enemy.squares)
+        if (s != d &&
+            board.roleAt(s) != Role.king &&
+            board.attacksTo(s, m.opponent).has(d) &&
+            staticExchange(board, s, m.mover) <= 0 &&
+            staticExchange(gone, s, m.mover) > 0)
+          s,
+    ];
+    for (final s in guarded) {
+      found.add(
+        Found(
           kind: ConceptKind.removeDefender,
           object: s,
           evidence: '${_at(board, d)} is the defender of ${_at(board, s)}',
-        ));
-      }
+          roles: Roles(
+            by: by,
+            targets: _ranked(board, guarded),
+            defender: _placed(board, d),
+          ),
+        ),
+      );
     }
   }
   // Taking a defender: another enemy piece is now lost, and the piece taken
@@ -562,6 +714,7 @@ List<Found> _tactics(_Move m) {
     final victim = m.before.board.pieceAt(taken)!;
     final guarded = attacks(victim, taken, m.before.board.occupied);
     final withoutCapturer = board.removePieceAt(m.to);
+    final loose = <Square>[];
     for (final s in enemy.squares) {
       if (board.pieceAt(s)!.role == Role.king || !guarded.has(s)) continue;
       // A target that can take back on the square leaves it to do so: Bxe6
@@ -570,17 +723,35 @@ List<Found> _tactics(_Move m) {
       final was = staticExchange(m.before.board, s, m.mover);
       final now = staticExchange(board, s, m.mover);
       final alone = staticExchange(withoutCapturer, s, m.mover);
-      if (now > 0 && now > was && alone > 0 && alone > was) {
-        found.add((
+      if (now > 0 && now > was && alone > 0 && alone > was) loose.add(s);
+    }
+    for (final s in loose) {
+      found.add(
+        Found(
           kind: ConceptKind.removeDefender,
           object: s,
           evidence: 'takes the defender of ${_at(board, s)}',
-        ));
-      }
+          roles: Roles(
+            by: by,
+            targets: _ranked(board, loose),
+            defender: _placed(m.before.board, taken),
+          ),
+        ),
+      );
     }
   }
   return found;
 }
+
+/// What the moved piece attacks that counts: a piece worth more than it, or
+/// one that is simply lost (static exchange). The king counts too.
+List<Square> _targets(_Move m) => [
+  for (final s in m.attacksNow.intersect(m.board.bySide(m.opponent)).squares)
+    if (m.board.roleAt(s) == Role.king ||
+        valueOf(m.board.roleAt(s)!) > valueOf(m.landed.role) ||
+        staticExchange(m.board, s, m.mover) > 0)
+      s,
+];
 
 // ---- The mover's own pieces: escaping, defending, hanging ----
 
@@ -590,11 +761,15 @@ List<Found> _safety(_Move m) {
   // getting out of check is only how it ends.
   final takesChecker = m.taken != null && m.before.checkers.has(m.taken!);
   if (m.before.isCheck && !takesChecker) {
-    found.add((
-      kind: ConceptKind.escapeCheck,
-      object: m.to,
-      evidence: 'answers the check',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.escapeCheck,
+        object: m.to,
+        evidence: m.role == Role.king
+            ? 'answers the check'
+            : 'blocks the check',
+      ),
+    );
   }
 
   final threatenedBefore = _enPrise(m.before.board, m.mover);
@@ -608,85 +783,120 @@ List<Found> _safety(_Move m) {
   if (wasHit && !m.isCastle && m.role != Role.king && m.taken == null) {
     if (!threatenedAfter.containsKey(m.to) &&
         !_hitByEqualOrLess(m.board, m.to, strictly: true)) {
-      found.add((
-        kind: ConceptKind.escapeAttack,
-        object: m.to,
-        evidence:
-            'the ${m.role.name} on ${m.from.name} was attacked and is '
-            'safe on ${m.to.name}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.escapeAttack,
+          object: m.to,
+          evidence:
+              'the ${m.role.name} on ${m.from.name} was attacked and is '
+              'safe on ${m.to.name}',
+        ),
+      );
     }
   }
+  // Pieces the move defends where they stand: two are said together.
+  final defended = [
+    for (final s in threatenedBefore.keys)
+      if (s != m.from &&
+          !threatenedAfter.containsKey(s) &&
+          !m.before.board
+              .attacksTo(s, m.opponent)
+              .squares
+              .any((a) => a == m.taken || between(a, s).has(m.to)))
+        s,
+  ];
   for (final s in threatenedBefore.keys) {
     if (s == m.from || threatenedAfter.containsKey(s)) continue;
     final attackers = m.before.board.attacksTo(s, m.opponent);
     final taken = m.taken;
     if (taken != null && attackers.has(taken)) {
-      found.add((
-        kind: ConceptKind.removeAttacker,
-        object: taken,
-        evidence: 'takes the piece attacking ${_at(m.before.board, s)}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.removeAttacker,
+          object: taken,
+          evidence: 'takes the piece attacking ${_at(m.before.board, s)}',
+        ),
+      );
     } else {
       // Stepping into the attacker's line blocks the attack; it does not
       // defend the piece.
       final blocks = attackers.squares.any((a) => between(a, s).has(m.to));
-      found.add((
-        kind: ConceptKind.defendHanging,
-        object: s,
-        evidence: blocks
-            ? 'blocks the attack on ${_at(m.before.board, s)}'
-            : '${_at(m.before.board, s)} was hanging and is safe now',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.defendHanging,
+          object: s,
+          evidence: blocks
+              ? 'blocks the attack on ${_at(m.before.board, s)}'
+              : '${_at(m.before.board, s)} was hanging and is safe now',
+          roles: defended.length >= 2 && defended.contains(s)
+              ? Roles(
+                  by: _placed(m.board, m.to),
+                  targets: _ranked(m.before.board, defended),
+                )
+              : null,
+        ),
+      );
     }
   }
   if (threatenedBefore.isNotEmpty && threatenedAfter.isEmpty) {
-    found.add((
-      kind: ConceptKind.defendThreat,
-      object: threatenedBefore.keys.first,
-      evidence: 'nothing is left en prise',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.defendThreat,
+        object: threatenedBefore.keys.first,
+        evidence: 'nothing is left en prise',
+      ),
+    );
   }
   final mateThreat = _mateInOne(m.before, m.opponent);
   // A check only puts the threat off: the opponent answers it, and the
   // mate is still there.
   if (!m.before.isCheck && !m.after.isCheck && mateThreat != null) {
     if (m.after.isGameOver || _mateInOne(m.after, m.opponent) == null) {
-      found.add((
-        kind: ConceptKind.defendThreat,
-        object: null,
-        evidence: 'stops $mateThreat mate',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.defendThreat,
+          object: null,
+          evidence: 'stops $mateThreat mate',
+        ),
+      );
     } else {
-      found.add((
-        kind: ConceptKind.ignoredThreat,
-        object: null,
-        evidence: '$mateThreat still mates',
-      ));
-      found.add((
-        kind: ConceptKind.checkmate,
-        object: null,
-        evidence: '$mateThreat still mates',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.ignoredThreat,
+          object: null,
+          evidence: '$mateThreat still mates',
+        ),
+      );
+      found.add(
+        Found(
+          kind: ConceptKind.checkmate,
+          object: null,
+          evidence: '$mateThreat still mates',
+        ),
+      );
     }
   }
   for (final s in threatenedAfter.keys) {
     // A capturing piece that is taken back for what it took is a trade.
     if (s == m.to && threatenedAfter[s]! <= m.takenValue) continue;
     final newly = !threatenedBefore.containsKey(s == m.to ? m.from : s);
-    found.add((
-      kind: newly ? ConceptKind.hangingPiece : ConceptKind.ignoredThreat,
-      object: s,
-      evidence:
-          '${_at(m.board, s)} can be taken for '
-          '${threatenedAfter[s]} gain',
-    ));
-    if (!newly) {
-      found.add((
-        kind: ConceptKind.hangingPiece,
+    found.add(
+      Found(
+        kind: newly ? ConceptKind.hangingPiece : ConceptKind.ignoredThreat,
         object: s,
-        evidence: '${_at(m.board, s)} is still en prise',
-      ));
+        evidence:
+            '${_at(m.board, s)} can be taken for '
+            '${threatenedAfter[s]} gain',
+      ),
+    );
+    if (!newly) {
+      found.add(
+        Found(
+          kind: ConceptKind.hangingPiece,
+          object: s,
+          evidence: '${_at(m.board, s)} is still en prise',
+        ),
+      );
     }
   }
   return found;
@@ -715,17 +925,69 @@ Map<Square, int> _enPrise(Board board, Side owner) {
   return lost;
 }
 
+/// The mover's own pieces (a minor piece or more) that were pinned and can
+/// move again. The pinned piece itself stepping away is an escape, not this.
+List<Found> _unpins(_Move m) {
+  final still = _pinnedPieces(m.board, m.mover);
+  return [
+    for (final s in _pinnedPieces(m.before.board, m.mover).keys)
+      if (s != m.from &&
+          !still.containsKey(s) &&
+          m.board.pieceAt(s) == m.before.board.pieceAt(s) &&
+          valueOf(m.board.roleAt(s)!) >= 3)
+        Found(
+          kind: ConceptKind.unpin,
+          object: s,
+          evidence: '${_at(m.board, s)} is no longer pinned',
+        ),
+  ];
+}
+
 // ---- The king ----
+
+/// A pawn pushed past its own half toward an enemy king tucked away on that
+/// wing. The mover's own king must be elsewhere: pushing the pawns in front
+/// of it is a risk first.
+List<Found> _pawnStorm(_Move m) {
+  // With the queens off there is no king to storm.
+  final queens = m.board.piecesOf(m.mover, Role.queen);
+  if (m.role != Role.pawn || m.taken != null || queens.isEmpty) {
+    return const [];
+  }
+  final target = m.board.kingOf(m.opponent);
+  final own = m.board.kingOf(m.mover);
+  if (target == null || own == null) return const [];
+  final onWing = target.file >= 5
+      ? m.to.file >= 5
+      : target.file <= 2 && m.to.file <= 2;
+  if (!onWing ||
+      _relativeRank(m.opponent, target) > 1 ||
+      _relativeRank(m.mover, m.to) < 3 ||
+      (own.file - m.to.file).abs() <= 2 ||
+      staticExchange(m.board, m.to, m.opponent) > 0) {
+    return const [];
+  }
+  return [
+    Found(
+      kind: ConceptKind.pawnStorm,
+      object: m.to,
+      evidence:
+          'pushes the pawn to ${m.to.name}, toward the king on ${target.name}',
+    ),
+  ];
+}
 
 List<Found> _king(_Move m, GamePhase phase) {
   final found = <Found>[];
   final side = castlingSide(m.before, m.move);
   if (side != null) {
-    found.add((
-      kind: ConceptKind.castle,
-      object: m.to,
-      evidence: 'castles ${side.name}side',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.castle,
+        object: m.to,
+        evidence: 'castles ${side.name}side',
+      ),
+    );
   }
 
   // The last piece off the castling path, with the right still there.
@@ -734,11 +996,13 @@ List<Found> _king(_Move m, GamePhase phase) {
     final path = m.after.castles.pathOf(m.mover, cs);
     if (path.isIntersected(m.before.board.occupied) &&
         !path.isIntersected(m.board.occupied)) {
-      found.add((
-        kind: ConceptKind.enableCastling,
-        object: null,
-        evidence: 'clears the way to castle ${cs.name}side',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.enableCastling,
+          object: null,
+          evidence: 'clears the way to castle ${cs.name}side',
+        ),
+      );
     }
   }
 
@@ -758,37 +1022,45 @@ List<Found> _king(_Move m, GamePhase phase) {
           !m.after.isCheck &&
           staticExchange(m.board, m.to, m.opponent) <= 0;
       if (luft && (king.file <= 2 || king.file >= 5)) {
-        found.add((
-          kind: ConceptKind.luft,
-          object: m.to,
-          evidence: 'gives the king on ${king.name} a square',
-        ));
+        found.add(
+          Found(
+            kind: ConceptKind.luft,
+            object: m.to,
+            evidence: 'gives the king on ${king.name} a square',
+          ),
+        );
       }
-      found.add((
-        kind: ConceptKind.kingExposed,
-        object: king,
-        evidence: 'moves a pawn in front of the king on ${king.name}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.kingExposed,
+          object: king,
+          evidence: 'moves a pawn in front of the king on ${king.name}',
+        ),
+      );
     }
   }
 
   if (m.role == Role.king && side == null) {
     if (m.before.castles.rookOf(m.mover, CastlingSide.king) != null ||
         m.before.castles.rookOf(m.mover, CastlingSide.queen) != null) {
-      found.add((
-        kind: ConceptKind.kingExposed,
-        object: m.to,
-        evidence: 'the king moves and can no longer castle',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.kingExposed,
+          object: m.to,
+          evidence: 'the king moves and can no longer castle',
+        ),
+      );
     }
     if (!m.before.isCheck &&
         (phase == GamePhase.endgame ||
             _centreDistance(m.to) < _centreDistance(m.from))) {
-      found.add((
-        kind: ConceptKind.kingActivity,
-        object: m.to,
-        evidence: 'the king steps to ${m.to.name}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.kingActivity,
+          object: m.to,
+          evidence: 'the king steps to ${m.to.name}',
+        ),
+      );
     }
     final other = m.board.kingOf(m.opponent);
     if (other != null && _onlyKingsAndPawns(m.board)) {
@@ -797,11 +1069,13 @@ List<Found> _king(_Move m, GamePhase phase) {
       if ((df == 0 && dr.isEven) ||
           (dr == 0 && df.isEven) ||
           (df == 2 && dr == 2)) {
-        found.add((
-          kind: ConceptKind.opposition,
-          object: other,
-          evidence: 'the kings face each other with the opponent to move',
-        ));
+        found.add(
+          Found(
+            kind: ConceptKind.opposition,
+            object: other,
+            evidence: 'the kings face each other with the opponent to move',
+          ),
+        );
       }
     }
   }
@@ -847,20 +1121,24 @@ List<Found> _pieces(_Move m, GamePhase phase) {
     final controls = gained.intersect(centre).diff(own);
     final supports = gained.intersect(centre).intersect(own);
     if (centre.has(m.to) || controls.isNotEmpty) {
-      found.add((
-        kind: ConceptKind.centralControl,
-        object: m.to,
-        evidence: centre.has(m.to)
-            ? 'takes the center square ${m.to.name}'
-            : 'now controls ${controls.squares.map((s) => s.name).join(', ')}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.centralControl,
+          object: m.to,
+          evidence: centre.has(m.to)
+              ? 'takes the center square ${m.to.name}'
+              : 'now controls ${controls.squares.map((s) => s.name).join(', ')}',
+        ),
+      );
     } else if (supports.isNotEmpty) {
       final s = supports.first!;
-      found.add((
-        kind: ConceptKind.centralControl,
-        object: m.to,
-        evidence: 'supports the ${m.board.roleAt(s)!.name} on ${s.name}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.centralControl,
+          object: m.to,
+          evidence: 'supports the ${m.board.roleAt(s)!.name} on ${s.name}',
+        ),
+      );
     }
   }
 
@@ -873,20 +1151,24 @@ List<Found> _pieces(_Move m, GamePhase phase) {
       m.before.board.occupied,
     ).diff(m.before.board.bySide(m.mover)).size;
     if (now - was >= 3) {
-      found.add((
-        kind: ConceptKind.activeSquare,
-        object: m.to,
-        evidence: 'the ${role.name} reaches $now squares instead of $was',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.activeSquare,
+          object: m.to,
+          evidence: 'the ${role.name} reaches $now squares instead of $was',
+        ),
+      );
     } else if (was - now >= 2 &&
         _relativeRank(m.mover, m.to) < _relativeRank(m.mover, m.from)) {
-      found.add((
-        kind: ConceptKind.passivePiece,
-        object: m.to,
-        evidence:
-            'the ${role.name} retreats to ${m.to.name}, $now squares '
-            'instead of $was',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.passivePiece,
+          object: m.to,
+          evidence:
+              'the ${role.name} retreats to ${m.to.name}, $now squares '
+              'instead of $was',
+        ),
+      );
     }
   }
 
@@ -897,57 +1179,74 @@ List<Found> _pieces(_Move m, GamePhase phase) {
       found.removeWhere(
         (f) => f.kind == ConceptKind.developPiece && f.object == m.to,
       );
-      found.add((
-        kind: ConceptKind.doubleRooks,
-        object: m.to,
-        evidence: 'doubles with the rook on ${doubled.name}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.doubleRooks,
+          object: m.to,
+          evidence: 'doubles with the rook on ${doubled.name}',
+        ),
+      );
     }
     found.addAll(_rookFile(m, SquareSet.fromSquare(m.to)));
     if (_relativeRank(m.mover, m.to) == 6) {
-      found.add((
-        kind: ConceptKind.rookSeventh,
-        object: m.to,
-        evidence: 'the rook reaches the seventh rank',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.rookSeventh,
+          object: m.to,
+          evidence: 'the rook reaches the seventh rank',
+        ),
+      );
     }
   }
   // Connecting the rooks is the usual "better square" for a rook.
   if (_rooksConnected(m.board, m.mover) &&
       !_rooksConnected(m.before.board, m.mover)) {
-    found.add((
-      kind: ConceptKind.activeSquare,
-      object: m.to,
-      evidence: 'the rooks are connected',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.activeSquare,
+        object: m.to,
+        evidence: 'the rooks are connected',
+      ),
+    );
   }
 
   if ((role == Role.knight || role == Role.bishop) &&
       _isOutpost(m.board, m.to, m.mover)) {
-    found.add((
-      kind: ConceptKind.outpost,
-      object: m.to,
-      evidence:
-          '${m.to.name} is backed by a pawn and no enemy pawn can '
-          'chase it',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.outpost,
+        object: m.to,
+        evidence:
+            '${m.to.name} is backed by a pawn and no enemy pawn can '
+            'chase it',
+      ),
+    );
   }
   return found;
 }
 
-/// A piece leaving its starting square (a rook or queen too: "into the
-/// game"), or a pawn move that opens the way for a bishop still at home.
+/// The last move on which a queen or a rook leaving home still "develops".
+const _lastDevelopingMove = 20;
+
+/// A piece leaving its starting square (a rook or queen too, early in the
+/// game: "into the game"), or a pawn move that opens the way for a bishop
+/// still at home.
 List<Found> _development(_Move m) {
   final found = <Found>[];
   final start = _starts[m.mover]!;
   if (m.role != Role.pawn &&
       m.role != Role.king &&
+      (m.role == Role.knight ||
+          m.role == Role.bishop ||
+          m.before.fullmoves <= _lastDevelopingMove) &&
       (start[m.from.name] == m.role || _castledRook(m))) {
-    found.add((
-      kind: ConceptKind.developPiece,
-      object: m.to,
-      evidence: 'the ${m.role.name} leaves ${m.from.name}',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.developPiece,
+        object: m.to,
+        evidence: 'the ${m.role.name} leaves ${m.from.name}',
+      ),
+    );
   }
   if (m.role == Role.pawn) {
     final bishops = m.board.bySide(m.mover).intersect(m.board.bishops);
@@ -965,11 +1264,13 @@ List<Found> _development(_Move m) {
         m.before.board.occupied,
       ).diff(m.before.board.bySide(m.mover));
       if (now.size > was.size) {
-        found.add((
-          kind: ConceptKind.developPiece,
-          object: b,
-          evidence: 'opens the way for the bishop on ${b.name}',
-        ));
+        found.add(
+          Found(
+            kind: ConceptKind.developPiece,
+            object: b,
+            evidence: 'opens the way for the bishop on ${b.name}',
+          ),
+        );
       }
     }
   }
@@ -1051,7 +1352,7 @@ List<Found> _rookFile(_Move m, SquareSet rooks) => [
             .intersect(SquareSet.fromFile(s.file))
             .isEmpty &&
         _seesUpFile(m.board, s, m.mover))
-      (
+      Found(
         kind: ConceptKind.rookOpenFile,
         object: s,
         evidence: 'the rook on ${s.name} stands on an open file',
@@ -1113,24 +1414,28 @@ List<Found> _pawns(_Move m, GamePhase phase) {
   if (m.role == Role.pawn &&
       (already || !taken) &&
       _isPassed(m.board, m.to, m.mover)) {
-    found.add((
-      kind: ConceptKind.passedPawn,
-      object: m.to,
-      evidence: already
-          ? 'pushes the passed pawn to ${m.to.name}'
-          : 'the pawn on ${m.to.name} becomes passed',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.passedPawn,
+        object: m.to,
+        evidence: already
+            ? 'pushes the passed pawn to ${m.to.name}'
+            : 'the pawn on ${m.to.name} becomes passed',
+      ),
+    );
   }
   for (final s in _passed(
     after,
     m.mover,
   ).diff(_passed(before, m.mover)).squares) {
     if (s == m.to) continue;
-    found.add((
-      kind: ConceptKind.passedPawn,
-      object: s,
-      evidence: 'the pawn on ${s.name} becomes passed',
-    ));
+    found.add(
+      Found(
+        kind: ConceptKind.passedPawn,
+        object: s,
+        evidence: 'the pawn on ${s.name} becomes passed',
+      ),
+    );
   }
   // Stopping an enemy passed pawn: blockade, capture, or covering its path.
   for (final p in _passed(before, m.opponent).squares) {
@@ -1142,11 +1447,13 @@ List<Found> _pawns(_Move m, GamePhase phase) {
         ahead.any(m.attacksNow.has) &&
         !ahead.any(m.attacksBefore.has);
     if (blocks || takes || covers) {
-      found.add((
-        kind: ConceptKind.stopPassedPawn,
-        object: p,
-        evidence: 'stops the passed pawn on ${p.name}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.stopPassedPawn,
+          object: p,
+          evidence: 'stops the passed pawn on ${p.name}',
+        ),
+      );
     }
   }
 
@@ -1160,12 +1467,14 @@ List<Found> _pawns(_Move m, GamePhase phase) {
     ).diff(_doubledFiles(before, side));
     for (final marker in doubled.squares) {
       final pawn = pawns.intersect(SquareSet.fromFile(marker.file)).first!;
-      found.add((
-        kind: ConceptKind.doubledPawns,
-        object: pawn,
-        evidence:
-            'doubles the ${side.name} pawns on the ${marker.file.name}-file',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.doubledPawns,
+          object: pawn,
+          evidence:
+              'doubles the ${side.name} pawns on the ${marker.file.name}-file',
+        ),
+      );
     }
     final structure = {
       ConceptKind.isolatedPawn: (_isolated, 'isolated'),
@@ -1175,11 +1484,13 @@ List<Found> _pawns(_Move m, GamePhase phase) {
       final now = weak(after, side);
       if (now.size <= weak(before, side).size) continue;
       final pawn = now.diff(weak(before, side)).first ?? now.first!;
-      found.add((
-        kind: kind,
-        object: pawn,
-        evidence: 'leaves the ${side.name} pawn on ${pawn.name} $word',
-      ));
+      found.add(
+        Found(
+          kind: kind,
+          object: pawn,
+          evidence: 'leaves the ${side.name} pawn on ${pawn.name} $word',
+        ),
+      );
     }
   }
 
@@ -1193,21 +1504,25 @@ List<Found> _pawns(_Move m, GamePhase phase) {
         .union(pawnAttacks(m.mover.opposite, m.from))
         .intersect(before.pawns.intersect(before.bySide(m.mover)));
     if (linked.isNotEmpty && wasLinked.isEmpty) {
-      found.add((
-        kind: ConceptKind.pawnChainCreate,
-        object: m.to,
-        evidence: 'the pawn on ${m.to.name} joins a chain',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.pawnChainCreate,
+          object: m.to,
+          evidence: 'the pawn on ${m.to.name} joins a chain',
+        ),
+      );
     }
     // A pawn that captures is taking, not offering.
     if (phase == GamePhase.opening &&
         m.taken == null &&
         exchangeLoss(m.board, m.to, m.mover) > 0) {
-      found.add((
-        kind: ConceptKind.gambit,
-        object: m.to,
-        evidence: 'offers the pawn on ${m.to.name}',
-      ));
+      found.add(
+        Found(
+          kind: ConceptKind.gambit,
+          object: m.to,
+          evidence: 'offers the pawn on ${m.to.name}',
+        ),
+      );
     }
   }
   return found;
@@ -1223,6 +1538,17 @@ bool _isPassed(Board board, Square square, Side side) {
   }
   return true;
 }
+
+/// Whether the pawn on [square] is a passed pawn of [side] that has crossed
+/// the middle of the board: one worth stopping.
+bool advancedPassedPawn(Board board, Square square, Side side) =>
+    board.pieceAt(square) == Piece(color: side, role: Role.pawn) &&
+    _isPassed(board, square, side) &&
+    _relativeRank(side, square) >= 4;
+
+/// [side]'s passed pawns.
+Iterable<Square> passedPawns(Board board, Side side) =>
+    _passed(board, side).squares;
 
 SquareSet _passed(Board board, Side side) => SquareSet.fromSquares([
   for (final s in board.pawns.intersect(board.bySide(side)).squares)
@@ -1337,10 +1663,10 @@ List<(Square, Square)> _lineUps(Board board, Square square) {
 }
 
 /// [side]'s pieces pinned by an enemy slider to something worth more
-/// (the king included), by any slider but the one on [except]. A pawn
+/// (the king included), each with what it is pinned to, by any slider but the one on [except]. A pawn
 /// counts only when the pin stops something ([_pinHolds]).
-Set<Square> _pinnedPieces(Board board, Side side, {Square? except}) {
-  final pinned = <Square>{};
+Map<Square, Square> _pinnedPieces(Board board, Side side, {Square? except}) {
+  final pinned = <Square, Square>{};
   final sliders = board
       .bySide(side.opposite)
       .intersect(board.bishopsAndQueens | board.rooksAndQueens);
@@ -1352,11 +1678,17 @@ Set<Square> _pinnedPieces(Board board, Side side, {Square? except}) {
       if (backValue > _kingValue(board.pieceAt(front)!.role) &&
           (backValue > value || board.pieceAt(back)!.role == Role.king) &&
           _pinHolds(board, front, s)) {
-        pinned.add(front);
+        pinned[front] = back;
       }
     }
   }
   return pinned;
+}
+
+/// What the piece on [square] is pinned to by an enemy slider, or null.
+Square? pinnedTo(Board board, Square square) {
+  final side = board.sideAt(square);
+  return side == null ? null : _pinnedPieces(board, side)[square];
 }
 
 Square _mostValuable(Board board, List<Square> squares) => squares.reduce(

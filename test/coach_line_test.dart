@@ -8,6 +8,7 @@ import 'package:chess_mortem/model/concepts/node_concepts.dart';
 import 'package:chess_mortem/model/eval.dart';
 import 'package:chess_mortem/model/game_phase.dart';
 import 'package:chess_mortem/model/game_tree.dart';
+import 'package:chess_mortem/model/concepts/salience.dart';
 import 'package:chess_mortem/model/move_tags.dart';
 import 'package:chess_mortem/model/repetition.dart';
 import 'package:dartchess/dartchess.dart';
@@ -70,6 +71,142 @@ String _say(
 );
 
 void main() {
+  group('a tactic names every piece it hits:', () {
+    String said(String fen, String san, ConceptKind kind) {
+      final input = _input(fen, san, verdict: Classification.best);
+      final concept = detectConcepts(
+        input,
+      ).firstWhere((c) => c.kind == kind && c.frame == Frame.does);
+      return coachSentence(concept, input);
+    }
+
+    for (final (what, fen, san, kind, line) in [
+      (
+        'a fork, the king first',
+        'r3k3/8/8/3N4/8/8/8/4K3 w - - 0 1',
+        'Nc7+',
+        ConceptKind.fork,
+        'White forks the king and the rook on a8.',
+      ),
+      (
+        'a fork of three',
+        'q3k3/8/4r3/3N4/8/8/8/6K1 w - - 0 1',
+        'Nc7+',
+        ConceptKind.fork,
+        'White forks the king, the queen on a8 and the rook on e6.',
+      ),
+      (
+        'a fork of two rooks',
+        '7k/r3r3/8/8/1N6/8/8/6K1 w - - 0 1',
+        'Nc6',
+        ConceptKind.fork,
+        'White forks the rooks on a7 and e7.',
+      ),
+      (
+        'a skewer, front piece first',
+        '7k/8/2r5/3q4/8/8/4B1P1/6K1 w - - 0 1',
+        'Bf3',
+        ConceptKind.skewer,
+        'White skewers the queen on d5 and the rook on c6.',
+      ),
+      (
+        'a pin, and what it pins to',
+        '4k3/8/2n5/8/8/8/8/4KB2 w - - 0 1',
+        'Bb5',
+        ConceptKind.pin,
+        'White pins the knight on c6 to the king.',
+      ),
+      (
+        'a discovered attack',
+        '3r2k1/8/8/8/3B4/8/8/3R2K1 w - - 0 1',
+        'Be3',
+        ConceptKind.discoveredAttack,
+        'White unleashes a discovered attack on the rook on d8.',
+      ),
+      (
+        'a discovered check that hits a queen too',
+        '4k3/8/8/1q6/4N3/8/8/4R1K1 w - - 0 1',
+        'Nc3+',
+        ConceptKind.discoveredCheck,
+        'White gives a discovered check that also hits the queen on b5.',
+      ),
+    ]) {
+      test(what, () => expect(said(fen, san, kind), line));
+    }
+
+    test('beside a capture, "with check" gives way to the king', () {
+      final input = _input(
+        'r2qr1k1/ppp2ppp/5n2/1B3PNP/P2p3n/1Q3Pb1/1PPP2P1/RNBK3R w - - 5 19',
+        'f4',
+        verdict: Classification.inaccuracy,
+        betterUci: ['b3f7', 'g8h8', 'b5e8', 'd8e8', 'f7e8', 'a8e8'],
+        replyUci: ['c7c6', 'b3f7', 'g8h8'],
+        tags: const MoveTags(
+          missed: LineReading(
+            won: [Role.rook],
+            gave: [Role.bishop],
+            pays: true,
+          ),
+        ),
+      );
+      final found = detectConcepts(input);
+      final capture = found.firstWhere(
+        (c) => c.kind == ConceptKind.captureFree && c.frame == Frame.better,
+      );
+      expect(
+        coachSentence(
+          capture,
+          input,
+          companions: companionsFor(input, capture, found),
+        ),
+        'Better was Qxf7+, winning the pawn on f7 for free and forking the '
+        'king and the rook on e8.',
+      );
+    });
+
+    test('a pawn is left out beside two pieces', () {
+      // Nc7+ hits the king, the rook and the pawn on a6.
+      expect(
+        said('r3k3/8/p7/3N4/8/8/8/4K3 w - - 0 1', 'Nc7+', ConceptKind.fork),
+        'White forks the king and the rook on a8.',
+      );
+    });
+  });
+
+  test('a better move that castles says which side', () {
+    final input = _input(
+      'r2qk2r/ppp2ppp/4bn2/4N3/1bBnp3/1PN5/PBP2PPP/R2QK2R w KQkq - 2 9',
+      'Bxe6',
+      verdict: Classification.inaccuracy,
+      betterUci: ['e1h1', 'b4c3'],
+      replyUci: ['d4e6'],
+    );
+    expect(
+      _say(ConceptKind.castle, Frame.better, input, object: 'g1'),
+      contains('castling kingside'),
+    );
+  });
+
+  test('a better capture whose defender is pinned takes, not attacks', () {
+    final input = _input(
+      '8/kp1P3p/6r1/p1q2p2/P3p3/5PQ1/1R4K1/1N6 b - - 0 43',
+      'Qd6',
+      verdict: Classification.miss,
+      betterUci: ['e4f3', 'g2f3'],
+      replyUci: ['g3g6'],
+    );
+    final line = coachSentence(
+      const Concept(
+        ConceptKind.exploitPin,
+        Frame.better,
+        object: Square.f3,
+        evidence: 'the better move: the defender of f3 is pinned',
+      ),
+      input,
+    );
+    expect(line, contains('taking the pawn on f3, whose defender is pinned'));
+  });
+
   test('a capture names the piece taken, not the one that took it', () {
     // Kxg5 took a pawn: the king now stands on g5.
     final input = _input('8/8/3k4/5Kp1/6P1/8/8/8 w - - 3 63', 'Kxg5');
@@ -269,11 +406,11 @@ void main() {
     });
   });
 
-  test('a mixed gain is only "material": the net is easy to get wrong', () {
-    final input = _input(
+  test('a mixed gain is counted where the line shows all of it', () {
+    ConceptInput after(List<String> line) => _input(
       'r1bq1rk1/5pp1/2pb3p/1p2p3/p1B5/2PP1Q1P/P1P2PP1/R1B1R1K1 w - - 0 18',
       'Qxc6',
-      betterUci: ['c4b5', 'c6b5', 'f3a8'],
+      betterUci: line,
       tags: const MoveTags(
         missed: LineReading(
           won: [Role.rook, Role.pawn],
@@ -282,10 +419,14 @@ void main() {
         ),
       ),
     );
+    String say(List<String> line) =>
+        _say(ConceptKind.winMaterial, Frame.better, after(line));
     expect(
-      _say(ConceptKind.winMaterial, Frame.better, input),
-      'Better was Bxb5, winning material.',
+      say(['c4b5', 'c6b5', 'f3a8']),
+      'Better was Bxb5, winning a rook and a pawn for a bishop.',
     );
+    // The rook falls after the moves shown: the net is not claimed.
+    expect(say(['c4b5', 'c6b5']), 'Better was Bxb5, winning material.');
   });
 
   test('no material is claimed that the shown line does not capture', () {
@@ -510,6 +651,20 @@ void main() {
         expect(line, isNot(contains('win')));
       });
 
+      test('a trade of pawns in theory is a trade', () {
+        final input = _input(
+          'rnbqkbnr/ppp2ppp/4p3/3p4/2P1P3/8/PP1P1PPP/RNBQKBNR w KQkq - 0 3',
+          'cxd5',
+          verdict: Classification.excellent,
+          replyUci: ['e6d5', 'e4d5'],
+          openingName: 'C00 French Defense: Steiner Variation',
+        );
+        expect(
+          bookLine(input, userSide: Side.black),
+          'Your opponent trades evenly on d5.',
+        );
+      });
+
       test('theory the engine calls a mistake reads as its name', () {
         final input = _input(
           'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2',
@@ -575,7 +730,7 @@ void main() {
       );
       expect(
         conceptLine(input, userSide: Side.black),
-        'This lets your opponent fork the rook on a8 with check.',
+        'This lets your opponent fork the king and the rook on a8.',
       );
     });
 
@@ -712,7 +867,11 @@ void main() {
         drawAfter: true,
         winPctDrop: 47,
       );
-      expect(conceptLine(input), 'This lets Black force stalemate.');
+      expect(
+        conceptLine(input),
+        'This lets Black force stalemate. '
+        'Better was Qxb7, winning the rook on b7 for free.',
+      );
     });
 
     test('a stalemate in a line that cost nothing is not the story', () {
@@ -736,7 +895,11 @@ void main() {
         drawBefore: true,
         winPctDrop: 40,
       );
-      expect(conceptLine(input), 'Better was Rb3, forcing stalemate.');
+      expect(
+        conceptLine(input),
+        'This lets White mate at once with Qa6#. '
+        'Better was Rb3, forcing stalemate.',
+      );
     });
 
     test('a mate in one is named from the board, with no engine line', () {
@@ -937,7 +1100,10 @@ void main() {
           ),
         ),
       );
-      expect(conceptLine(input), 'This lets Black pin the queen on e3.');
+      expect(
+        conceptLine(input),
+        'This lets Black pin the queen on e3 to the king.',
+      );
     });
 
     test('the piece lost is followed back to where the line found it', () {
@@ -1045,6 +1211,19 @@ void main() {
           better: ['g1f2'],
         ),
         'This gives the bishop for a pawn.',
+      );
+    });
+
+    test('a second pawn taken at once is counted', () {
+      expect(
+        say(
+          '6k1/6p1/8/7p/8/8/PB5Q/6K1 w - - 0 1',
+          'Bxg7',
+          ['g8g7', 'h2h5'],
+          Classification.good,
+          better: ['g1f2'],
+        ),
+        'This gives the bishop for two pawns.',
       );
     });
 
@@ -1467,7 +1646,7 @@ void main() {
             replyUci: ['e1e2', 'c3a1'],
           ),
         ),
-        'Black wins the knight on c3 for free with check and forks the rook '
+        'Black wins the knight on c3 for free and forks the king and the rook '
         'on a1.',
       );
     });

@@ -29,6 +29,8 @@ import 'concept.dart';
 import 'detect_concepts.dart';
 import 'ranker.dart';
 import 'salience_weights.dart';
+import 'slip_lines.dart' show readFromLines;
+import 'slip_claims.dart';
 
 /// The concept the line should name for [input]: the learned ranker's pick
 /// (`ranker.dart`), or the priority table's while no weights are fitted.
@@ -41,7 +43,7 @@ Concept chooseConcept(ConceptInput input, [List<Concept>? candidates]) {
   final dropped = _droppedPiece(input, found);
   if (dropped != null) return dropped;
   final pick = salienceWeights.isNotEmpty
-      ? chooseRanked(input, found, salienceWeights)
+      ? chooseRanked(input, found, weightsFor(input))
       : chooseByTable(input, found);
   final chosen =
       _mateFirst(input, found, pick) ??
@@ -50,14 +52,498 @@ Concept chooseConcept(ConceptInput input, [List<Concept>? candidates]) {
       _gainOverPraise(input, found, pick, minimum: 3) ??
       _mateThreatFirst(input, found, pick) ??
       _tacticOverSideEffect(input, found, pick) ??
+      _castlingOverSideEffect(input, found, pick) ??
       _threatIgnored(input, found, pick) ??
       _gainOverPraise(input, found, pick) ??
       _offerOverPraise(input, found, pick) ??
       pick;
   final explained = _pinnedDefender(input, found, chosen) ?? chosen;
   final reasoned = _reasonForSlip(input, found, explained) ?? explained;
-  return _mateAllowed(input, found, reasoned) ?? reasoned;
+  final told =
+      _mateAllowed(input, found, reasoned) ??
+      _reasonAtStake(input, found, reasoned) ??
+      reasoned;
+  return plainerReason(input, found, told) ?? told;
 }
+
+/// A slip's reason said by the plainest thing its lines show, where [pick]
+/// is true but beside the point:
+/// - a piece the reply simply takes, read by the tactic that follows: the
+///   piece;
+/// - a pawn lost while the same line wins a piece: the piece;
+/// - a better move that takes something, read by its side effect: the
+///   capture; for a piece taken, over a tactic too;
+/// - a better move that threatens mate, or whose attack on the queen or a
+///   rook the line shows to matter, read by a quiet idea: the threat;
+/// - a better move that blocks the check, with nothing else to say.
+Concept? plainerReason(ConceptInput input, List<Concept> found, Concept pick) {
+  if (!readsAsSlip(input)) return null;
+  final ranked = [
+    for (final c in rankedConcepts(input, found))
+      if (c.frame == pick.frame && passesLineTests(input, c, found)) c,
+  ];
+  if (pick.frame == Frame.allows) return _biggerLoss(input, ranked, pick);
+  if (pick.frame != Frame.better) return null;
+  final move = _first(input.betterUci);
+  if (move == null) return null;
+  final board = input.before.board;
+  final quiet =
+      _quiet.contains(pick.kind) ||
+      _sideEffects.contains(pick.kind) ||
+      _structure.contains(pick.kind) ||
+      pick.evidence.contains('later in the line');
+
+  final taken = capturedSquare(input.before, move);
+  if (taken != null) {
+    final piece = valueOf(board.roleAt(taken)!) >= 3;
+    // Pawns doubled or isolated by the capture say more than the capture.
+    final damage =
+        _structure.contains(pick.kind) &&
+        pick.kind != ConceptKind.pawnChainAttack;
+    // Over a tactic only what the capture gains, never a trade.
+    final overTactic = piece && _behindMaterial.contains(pick.kind);
+    if (quiet && !damage || overTactic) {
+      for (final kinds in overTactic ? _captureOrder.take(1) : _captureOrder) {
+        for (final c in ranked) {
+          if (c.object == taken && kinds.contains(c.kind)) return c;
+        }
+      }
+    }
+  }
+  final vague = quiet || pick.kind == ConceptKind.missedWin;
+  if (!vague) return null;
+  for (final c in ranked) {
+    if (c.kind == ConceptKind.mateThreat) return c;
+  }
+  if (taken == null) {
+    for (final c in ranked) {
+      final object = c.object;
+      if ((c.kind == ConceptKind.gainTempo ||
+              c.kind == ConceptKind.attackPiece) &&
+          object != null &&
+          _attackMatters(input, c, board.roleAt(object) ?? Role.pawn)) {
+        return c;
+      }
+    }
+  }
+  // Two rooks on a file say more than the file.
+  for (final c in ranked) {
+    if (c.kind == ConceptKind.doubleRooks) return c;
+  }
+  // A pawn that chases a piece away.
+  if (taken == null) {
+    for (final c in ranked) {
+      final object = c.object;
+      if (c.kind == ConceptKind.pawnKick &&
+          object != null &&
+          _kickMatters(input, object)) {
+        return c;
+      }
+    }
+  }
+  // Both moves take back: which piece does is what sets them apart.
+  if (taken != null && taken == capturedSquare(input.before, input.played)) {
+    for (final c in found) {
+      if (c.frame == Frame.better && c.kind == ConceptKind.recapture) return c;
+    }
+  }
+  if (pick.kind == ConceptKind.genericQuality) {
+    for (final c in found) {
+      if (c.frame == Frame.better && _blocksCheckInstead(input, c)) return c;
+    }
+    for (final c in found) {
+      if (_savedForNow(input, c) || _pawnLeftWeak(input, c)) return c;
+    }
+    for (final c in found) {
+      if (_betterSquare(input, c)) {
+        return Concept(
+          c.kind,
+          c.frame,
+          object: c.object,
+          evidence: betterSquareEvidence,
+        );
+      }
+    }
+  }
+  return null;
+}
+
+/// The piece the reply line wins, where [pick] names only a pawn: by the
+/// tactic that wins it, else as the material counted.
+Concept? _biggerLoss(ConceptInput input, List<Concept> ranked, Concept pick) {
+  final reading = input.tags.allowed;
+  final object = pick.object;
+  final after = input.before.play(input.played);
+  final board = after.board;
+  final reply = _first(input.replyUci);
+  final taken = reply == null ? null : capturedSquare(after, reply);
+  if (taken != null &&
+      _behindMaterial.contains(pick.kind) &&
+      valueOf(board.roleAt(taken) ?? Role.pawn) >= 3) {
+    for (final c in ranked) {
+      if (c.kind == ConceptKind.hangingPiece && c.object == taken) return c;
+    }
+  }
+  if (object == null ||
+      board.roleAt(object) != Role.pawn ||
+      !_lossKinds.contains(pick.kind) ||
+      !reading.winsMaterial ||
+      reading.won.every((role) => valueOf(role) < 3)) {
+    return null;
+  }
+  for (final c in ranked) {
+    final square = c.object;
+    if (square != null &&
+        _behindMaterial.contains(c.kind) &&
+        valueOf(board.roleAt(square) ?? Role.pawn) >= 3) {
+      return c;
+    }
+  }
+  return haulOf(input, Frame.allows) == null
+      ? null
+      : const Concept(
+          ConceptKind.winMaterial,
+          Frame.allows,
+          evidence: 'the line wins a piece, not only a pawn',
+        );
+}
+
+/// Whether the better move's attack [c] on a [target] is a reason: the line
+/// takes it (a minor piece or more), or it is a rook or the queen and the
+/// attack is answered at once.
+bool _attackMatters(ConceptInput input, Concept c, Role target) {
+  final value = valueOf(target);
+  if (value < 3) return false;
+  if (lineCapturesOn(input.before, input.betterUci, c.object!, plies: 3)) {
+    return true;
+  }
+  return value >= 5 &&
+      _answered(
+        input,
+        Concept(
+          ConceptKind.attackPiece,
+          c.frame,
+          object: c.object,
+          evidence: c.evidence,
+        ),
+      );
+}
+
+/// Whether [c] takes an attacked piece to safety where the played move took
+/// it to a square it soon had to leave: the difference is the square.
+bool _savedForNow(ConceptInput input, Concept c) {
+  final better = _first(input.betterUci);
+  if (c.frame != Frame.better ||
+      c.kind != ConceptKind.escapeAttack ||
+      better is! NormalMove ||
+      better.from != _from(input.played)) {
+    return false;
+  }
+  final landing = _landing(input);
+  final again = [
+    for (final i in const [1, 3]) input.replyUci.elementAtOrNull(i),
+  ];
+  return again.nonNulls.any((uci) {
+    final move = Move.parse(uci);
+    return move is NormalMove && move.from == landing;
+  });
+}
+
+/// Marks a piece both moves take out of the attack, to different squares.
+const betterSquareEvidence =
+    'the better move: a better square than the one played';
+
+/// Whether [c] is an attacked piece, or a king in check, that the played move
+/// moved too: neither move "saves" it over the other, the square differs.
+bool _betterSquare(ConceptInput input, Concept c) {
+  final better = _first(input.betterUci);
+  return c.frame == Frame.better &&
+      (c.kind == ConceptKind.escapeAttack ||
+          c.kind == ConceptKind.escapeCheck) &&
+      better is NormalMove &&
+      better.from == _from(input.played);
+}
+
+/// A pawn of the mover's own that the move or its answer leaves isolated or
+/// backward: a real, if small, reason where nothing else is found.
+bool _pawnLeftWeak(ConceptInput input, Concept c) {
+  final object = c.object;
+  return c.frame == Frame.allows &&
+      (c.kind == ConceptKind.isolatedPawn ||
+          c.kind == ConceptKind.backwardPawn) &&
+      object != null &&
+      input.before.play(input.played).board.pieceAt(object) ==
+          Piece(color: input.before.turn, role: Role.pawn) &&
+      !lineTakes(
+        input.before.play(input.played),
+        input.replyUci,
+        object,
+        plies: 8,
+      );
+}
+
+/// Whether the better move's pawn chases a piece (a minor piece or more)
+/// that has to move, or is taken, in the line's next moves.
+bool _kickMatters(ConceptInput input, Square target) {
+  final role = input.before.board.roleAt(target);
+  if (role == null || valueOf(role) < 3) return false;
+  final answer = _first(input.betterUci.skip(1).toList());
+  return answer is NormalMove && answer.from == target ||
+      lineCapturesOn(input.before, input.betterUci, target, plies: 3);
+}
+
+/// A piece the reply takes at once, for less than it is worth, on a slip
+/// whose line shows too little of a net loss for its own count: a piece given
+/// for a pawn or two (Bxh7+ Kxh7), or one left to be taken in a game decided
+/// already. Not a new queen taken at once: only the pawn is lost.
+bool _givenAway(ConceptInput input, Concept c) {
+  final played = input.played;
+  final object = c.object;
+  final reply = _first(input.replyUci);
+  if (object == null ||
+      (played is NormalMove && played.promotion != null) ||
+      !readsAsSlip(input) ||
+      reply is! NormalMove ||
+      reply.to != object) {
+    return false;
+  }
+  final after = input.before.play(played);
+  final lost = valueOf(after.board.roleAt(object) ?? Role.pawn);
+  final moved = object == _landing(input);
+  if (moved && lost < 3) return false;
+  // An inaccuracy only where a piece or more is gone: in a lost game even a
+  // queen hardly moves the winning chances.
+  final least = moved && !(input.verdict?.isMistakeOrWorse ?? false) ? 3 : 1;
+  final taken = capturedSquare(input.before, played);
+  final took = taken == null
+      ? 0
+      : valueOf(input.before.board.roleAt(taken) ?? Role.pawn);
+  // Down after the answer and still down two plies on: a piece won back a
+  // move later was only traded.
+  bool behind(int plies) {
+    // Not in the middle of an exchange: what is taken back next counts.
+    final last = _first(input.replyUci.skip(plies - 1).toList());
+    final next = _first(input.replyUci.skip(plies).toList());
+    final open = last is NormalMove && next is NormalMove && last.to == next.to;
+    final (theirs, mine) = _replyCaptures(
+      input,
+      plies: open ? plies + 1 : plies,
+    );
+    return theirs - mine - took >= least;
+  }
+
+  return behind(4) && behind(6);
+}
+
+/// Blocking a check is news only where the played move moved the king.
+bool _blocksCheckInstead(ConceptInput input, Concept c) =>
+    c.kind == ConceptKind.escapeCheck &&
+    c.evidence.endsWith('blocks the check') &&
+    input.before.board.kings.has(_from(input.played));
+
+/// What the line behind [frame] wins and what it costs ("a rook for a
+/// bishop"), when a reader sees every piece of it taken in the line's first
+/// moves; null when it cannot be counted that way.
+({List<Role> won, List<Role> gave})? haulOf(ConceptInput input, Frame frame) =>
+    _haulWithin(input, frame, plies: 6, most: 4);
+
+/// The same when the line gets there only after those first moves: said as
+/// "later in the line", only where it is a few pieces, and only where what
+/// both sides take by then adds up to it (a pawn taken may just be a trade).
+({List<Role> won, List<Role> gave})? laterHaulOf(
+  ConceptInput input,
+  Frame frame,
+) {
+  const plies = 8;
+  if (haulOf(input, frame) != null || _onePrize(input, frame) != null) {
+    return null;
+  }
+  final haul = _haulWithin(input, frame, plies: plies, most: 3);
+  if (haul == null) return null;
+  final allows = frame == Frame.allows;
+  final start = allows ? input.before.play(input.played) : input.before;
+  final line = allows ? input.replyUci : input.betterUci;
+  int worth(Iterable<Role> roles) => roles.fold(0, (s, r) => s + valueOf(r));
+  int taken(Side side) => worth(lineCaptures(start, line, side, plies: plies));
+  final before = allows ? capturedSquare(input.before, input.played) : null;
+  final took = before == null ? 0 : valueOf(input.before.board.roleAt(before)!);
+  final net = taken(start.turn) - taken(start.turn.opposite) - took;
+  return net >= worth(haul.won) - worth(haul.gave) ? haul : null;
+}
+
+({List<Role> won, List<Role> gave})? _haulWithin(
+  ConceptInput input,
+  Frame frame, {
+  required int plies,
+  required int most,
+}) {
+  if (frame != Frame.allows && frame != Frame.better) return null;
+  final allows = frame == Frame.allows;
+  final reading = allows ? input.tags.allowed : input.tags.missed;
+  // A count reached later than the captures looked at is not theirs.
+  if (!reading.winsMaterial ||
+      reading.plies > plies ||
+      reading.won.length + reading.gave.length > most) {
+    return null;
+  }
+  final start = allows ? input.before.play(input.played) : input.before;
+  final line = allows ? input.replyUci : input.betterUci;
+  final side = start.turn;
+  bool seen(List<Role> pieces, Side taker) {
+    final taken = lineCaptures(start, line, taker, plies: plies);
+    return pieces.every(taken.remove);
+  }
+
+  return seen(reading.won, side) && seen(reading.gave, side.opposite)
+      ? (won: reading.won, gave: reading.gave)
+      : null;
+}
+
+/// The ranker's weights for [input].
+Map<String, double> weightsFor(ConceptInput input) =>
+    readsAsSlip(input) ? slipWeights : salienceWeights;
+
+/// The reason a slip is read by, best first, where the ranker's is weaker:
+/// a mate it missed ("Qff5+, forcing mate", not "skewering the knight"); then
+/// the material and the tactics at stake ("Qxe5, winning a rook", not
+/// "attacking the queen"); then any plain reason over the better move alone.
+/// A Miss stays about the chance it let go, unless the loss has a name.
+Concept? _reasonAtStake(ConceptInput input, List<Concept> found, Concept pick) {
+  if (!readsAsSlip(input) || _mateKinds.contains(pick.kind)) return null;
+  final reasons = [
+    for (final c in rankedConcepts(input, found))
+      if ((c.frame == Frame.allows || c.frame == Frame.better) &&
+          passesLineTests(input, c, found))
+        c,
+  ];
+  if (pick.frame == Frame.better && (input.mateBefore ?? 0) > 0) {
+    for (final c in reasons) {
+      if (c.frame == Frame.better && c.kind == ConceptKind.checkmate) return c;
+    }
+  }
+  bool vague(Concept c) =>
+      c.kind == ConceptKind.winMaterial && !namesPrize(input, c);
+  bool atStake(Concept c) => _atStake.contains(c.kind) && !vague(c);
+  // Something to say of its own, not "was the move".
+  bool concrete(Concept c) =>
+      c.kind != ConceptKind.genericQuality &&
+      c.kind != ConceptKind.missedWin &&
+      !vague(c) &&
+      !(c.frame == Frame.allows && _vagueGains.contains(c.kind));
+  final missed = pick.kind == ConceptKind.missedWin;
+  if (missed) {
+    // What the chance was, where the line shows it: "Better was Rxd5,
+    // winning a rook", not "lets the opponent's mistake go".
+    for (final c in reasons) {
+      if (c.frame == Frame.better && atStake(c)) return c;
+    }
+    return null;
+  }
+  if (atStake(pick)) return null;
+  for (final c in reasons) {
+    if (atStake(c)) return c;
+  }
+  // Material the line wins, even unnamed, is more of a reason than a point
+  // about the position ("fighting for the center").
+  if (_quiet.contains(pick.kind) && pick.kind != ConceptKind.genericQuality) {
+    for (final c in reasons) {
+      final missedChance =
+          input.verdict == Classification.miss && c.frame == Frame.allows;
+      if (vague(c) && !missedChance && _seenTaken(input, c.frame).isNotEmpty) {
+        return c;
+      }
+    }
+  }
+  if (vague(pick)) {
+    // Named after all, a few moves on: "lets Black win a pawn later in the
+    // line" says more than a quiet idea. A Miss is about its chance.
+    if (laterHaulOf(input, pick.frame) != null &&
+        !(input.verdict == Classification.miss && pick.frame == Frame.allows)) {
+      return null;
+    }
+    if (input.verdict == Classification.miss && pick.frame == Frame.allows) {
+      for (final c in reasons) {
+        if (c.frame == Frame.better && concrete(c)) return c;
+      }
+      return const Concept(
+        ConceptKind.missedWin,
+        Frame.better,
+        evidence: 'Miss: the win was there',
+      );
+    }
+    // "Lets White kick the queen on e6 with a pawn" says how it is won.
+    for (final c in reasons) {
+      if (c.frame == pick.frame && c.kind == ConceptKind.pawnKick) return c;
+    }
+    // Material nobody sees taken cannot be said; material that is seen gives
+    // way only to an idea that is more than a point about the position.
+    final seen = _seenTaken(input, pick.frame).isNotEmpty;
+    for (final c in reasons) {
+      if (concrete(c) && !(seen && _quiet.contains(c.kind))) return c;
+    }
+    return null;
+  }
+  if (pick.kind != ConceptKind.genericQuality) return null;
+  for (final c in reasons) {
+    if (concrete(c)) return c;
+  }
+  // An Inaccuracy that did win something says so before saying nothing.
+  if (input.verdict == Classification.inaccuracy) {
+    for (final c in found) {
+      if (c.frame == Frame.does &&
+          c.kind == ConceptKind.captureFree &&
+          passesLineTests(input, c, found)) {
+        return c;
+      }
+    }
+  }
+  return null;
+}
+
+/// Whether a "wins material" line can say what it wins: the piece [c] is
+/// about, or the one piece the line reading counts, seen taken.
+bool namesPrize(ConceptInput input, Concept c) {
+  if (c.object != null || haulOf(input, c.frame) != null) return true;
+  return _onePrize(input, c.frame) != null;
+}
+
+/// The one piece the line wins for nothing, when a reader sees it taken
+/// early on.
+Role? _onePrize(ConceptInput input, Frame frame) {
+  final reading = frame == Frame.allows
+      ? input.tags.allowed
+      : input.tags.missed;
+  if (reading.won.length != 1 || reading.gave.isNotEmpty) return null;
+  final role = reading.won.single;
+  return _seenTaken(input, frame).contains(role) ? role : null;
+}
+
+/// The pieces a reader sees taken early in the line behind [frame]: with none,
+/// a "wins material" line cannot be said.
+List<Role> _seenTaken(ConceptInput input, Frame frame) {
+  final mover = input.before.turn;
+  return frame == Frame.allows
+      ? lineCaptures(
+          input.before.play(input.played),
+          input.replyUci,
+          mover.opposite,
+        )
+      : lineCaptures(input.before, input.betterUci, mover);
+}
+
+/// What outweighs every quieter reason: a result, a piece, or the tactic
+/// that wins it.
+const _atStake = {
+  ..._mateKinds,
+  ..._behindMaterial,
+  ConceptKind.mateThreat,
+  ConceptKind.hangingPiece,
+  ConceptKind.winMaterial,
+  ConceptKind.captureFree,
+  ConceptKind.recapture,
+  ConceptKind.promotion,
+  ConceptKind.discoveredCheck,
+};
 
 /// A piece taken for free because its defender is pinned: the pin is why
 /// it is free, so it is said ("takes the queen, whose defender is pinned").
@@ -119,7 +605,7 @@ Concept? _tacticOverSideEffect(
   if (!weak) return null;
   for (final c in rankedConcepts(input, found)) {
     if (c.frame == Frame.does &&
-        _sharpTactics.contains(c.kind) &&
+        (_sharpTactics.contains(c.kind) || _pinsQueen(input, c)) &&
         // What the move itself does, not what its line does later.
         !c.evidence.startsWith('the line') &&
         // Chasing a defender only threatens to remove it.
@@ -138,6 +624,34 @@ Concept? _tacticOverSideEffect(
         passesLineTests(input, c, found)) {
       return c;
     }
+  }
+  return null;
+}
+
+/// A pin on the queen, worth more than what the move defends on the way.
+/// Another queen pinning it only offers a trade.
+bool _pinsQueen(ConceptInput input, Concept c) =>
+    c.kind == ConceptKind.pin &&
+    _isQueen(input, c.object) &&
+    !_isQueen(input, _landing(input));
+
+bool _isQueen(ConceptInput input, Square? square) =>
+    square != null &&
+    input.before.play(input.played).board.roleAt(square) == Role.queen;
+
+/// Castling is said as castling, not as the piece it happens to defend.
+Concept? _castlingOverSideEffect(
+  ConceptInput input,
+  List<Concept> found,
+  Concept pick,
+) {
+  if (pick.frame != Frame.does ||
+      !_sideEffects.contains(pick.kind) ||
+      _stopsMate(pick)) {
+    return null;
+  }
+  for (final c in found) {
+    if (c.frame == Frame.does && c.kind == ConceptKind.castle) return c;
   }
   return null;
 }
@@ -165,7 +679,13 @@ Concept? _mateFirst(ConceptInput input, List<Concept> found, Concept pick) {
   final mates = input.before.play(input.played).isCheckmate;
   final forcing = (input.mateAfter ?? 0) > 0;
   if (!mates && !forcing) return null;
+  final taken = capturedSquare(input.before, input.played);
+  final takesPawn =
+      _takingKinds.contains(pick.kind) &&
+      taken != null &&
+      input.before.board.roleAt(taken) == Role.pawn;
   if (!mates &&
+      !takesPawn &&
       !_quiet.contains(pick.kind) &&
       !_sideEffects.contains(pick.kind) &&
       pick.kind != ConceptKind.escapeCheck &&
@@ -242,6 +762,7 @@ Concept? _threatIgnored(ConceptInput input, List<Concept> found, Concept pick) {
       _quiet.contains(pick.kind) ||
       pick.kind == ConceptKind.castle ||
       pick.kind == ConceptKind.enableCastling ||
+      pick.kind == ConceptKind.evenTrade ||
       _takingKinds.contains(pick.kind);
   if (!quiet) return null;
   final after = input.before.play(input.played);
@@ -262,16 +783,20 @@ Concept? _threatIgnored(ConceptInput input, List<Concept> found, Concept pick) {
 
 /// A sound offer of a piece (Great, or the engine's own move) where the
 /// ranker would only praise the move: the piece left to be taken is the
-/// idea.
+/// idea. On a Brilliant it is what earned the verdict, so it is said over
+/// anything but a mate.
 Concept? _offerOverPraise(
   ConceptInput input,
   List<Concept> found,
   Concept pick,
 ) {
+  final brilliant = input.verdict == Classification.brilliant;
   if (pick.frame != Frame.does ||
-      !_quiet.contains(pick.kind) ||
-      (input.verdict != Classification.great &&
-          input.verdict != Classification.best)) {
+      (brilliant
+          ? _mateKinds.contains(pick.kind)
+          : !_quiet.contains(pick.kind) ||
+                (input.verdict != Classification.great &&
+                    input.verdict != Classification.best))) {
     return null;
   }
   for (final c in rankedConcepts(input, found)) {
@@ -299,7 +824,7 @@ Concept? _reasonForSlip(ConceptInput input, List<Concept> found, Concept pick) {
   final serious = verdict.isMistakeOrWorse;
   if (!serious &&
       !(verdict == Classification.inaccuracy &&
-          _praiseLike.contains(pick.kind))) {
+          (pick.frame == Frame.threatens || _praiseLike.contains(pick.kind)))) {
     return null;
   }
   if (input.openingName != null) return null;
@@ -360,10 +885,14 @@ Concept? _gainOverPraise(
   Concept pick, {
   int minimum = 0,
 }) {
-  if (pick.frame != Frame.does) return null;
+  final threatensMate =
+      pick.frame == Frame.threatens && pick.kind == ConceptKind.mateThreat;
+  if (pick.frame != Frame.does && !threatensMate) return null;
   // A piece WON is said over the tactic too ("wins the knight on c3", not
-  // "forks the rook on a1"); the tactic may follow it as a companion.
-  final overTactic = minimum >= 3 && _tacticsBelowAGain.contains(pick.kind);
+  // "forks the rook on a1", nor "threatens mate on g2"); the tactic may
+  // follow it as a companion.
+  final overTactic =
+      minimum >= 3 && (threatensMate || _tacticsBelowAGain.contains(pick.kind));
   if (!overTactic &&
       !(_quiet.contains(pick.kind) ||
           _sideEffects.contains(pick.kind) ||
@@ -618,6 +1147,7 @@ const _vagueGains = {
 /// engine line. Not the centre, development or "a more active square": true
 /// of most moves, they add nothing to "Spot on".
 const _praisable = {
+  ConceptKind.opposition,
   ConceptKind.doubleRooks,
   ConceptKind.rookOpenFile,
   ConceptKind.rookSeventh,
@@ -657,7 +1187,14 @@ Concept? _praisedIdea(ConceptInput input, List<Concept> found) {
   if (reply is NormalMove && reply.to == landing) return null;
   // A check is the point of a checking move; the file it lands on is not.
   final checks = input.before.play(input.played).isCheck;
-  for (final c in rankedConcepts(input, found)) {
+  final ranked = rankedConcepts(input, found);
+  // An attack on the queen says more than the file a rook lands on.
+  bool hitsQueen(Concept c) =>
+      c.kind == ConceptKind.attackPiece && _isQueen(input, c.object);
+  for (final c in [
+    ...ranked.where(hitsQueen),
+    ...ranked.where((c) => !hitsQueen(c)),
+  ]) {
     if (checks && _placement.contains(c.kind)) continue;
     if (c.frame == Frame.does &&
         _praisable.contains(c.kind) &&
@@ -675,13 +1212,18 @@ Concept? _praisedIdea(ConceptInput input, List<Concept> found) {
 /// attacked piece, takes the attacker or covers the piece, or else the
 /// mover takes it next. A reply that takes a rook instead (Qc4, "attacking
 /// the pawn on d4", answered by Bxe8) answers nothing. Other concepts pass.
+/// The better move's attack is read the same way, in its own line.
 bool _answered(ConceptInput input, Concept c) {
   final target = c.object;
   if (c.kind != ConceptKind.attackPiece || target == null) return true;
   final mover = input.before.turn;
-  final attacker = _landing(input);
-  var position = input.before.play(input.played);
-  for (final (i, uci) in input.replyUci.take(3).indexed) {
+  final better = c.frame == Frame.better;
+  final move = better ? _first(input.betterUci) : input.played;
+  if (move == null || !input.before.isLegal(move)) return false;
+  final attacker = landingSquare(input.before, move);
+  final line = better ? input.betterUci.skip(1) : input.replyUci;
+  var position = input.before.play(move);
+  for (final (i, uci) in line.take(3).indexed) {
     final move = Move.parse(uci);
     if (move is! NormalMove || !position.isLegal(move)) return false;
     if (move.from == target || move.to == target || move.to == attacker) {
@@ -692,11 +1234,48 @@ bool _answered(ConceptInput input, Concept c) {
       // The opponent's move: an in-between check comes first, else this is
       // the answer or there is none.
       if (position.isCheck) continue;
-      return position.board.pieceAt(target)?.color == mover.opposite &&
-          staticExchange(position.board, target, mover) <= 0;
+      if (position.board.pieceAt(target)?.color != mover.opposite) return false;
+      if (staticExchange(position.board, target, mover) <= 0) return true;
+      final next = _first(line.skip(i + 1).toList());
+      return next is NormalMove && next.to == target;
     }
   }
   return false;
+}
+
+/// Whether what [frame]'s move hits with is simply taken: a pawn that can be
+/// won for nothing and that the line does lose (…d2 "kicks" the rook on e1,
+/// Nxd2), or anything the line's answer takes without being taken back.
+bool _hitterIsTaken(ConceptInput input, Frame frame) {
+  final before = frame == Frame.allows
+      ? input.before.play(input.played)
+      : input.before;
+  final line = switch (frame) {
+    Frame.does => [input.played.uci, ...input.replyUci],
+    Frame.allows => input.replyUci,
+    Frame.better => input.betterUci,
+    Frame.threatens => const <String>[],
+  };
+  final hit = _first(line);
+  if (hit == null || !before.isLegal(hit)) return false;
+  final on = landingSquare(before, hit);
+  // From [i] on, the first capture there that is not answered in kind.
+  bool lostAt(int i) {
+    final take = Move.parse(line[i]);
+    final back = _first(line.skip(i + 1).toList());
+    return take is NormalMove &&
+        take.to == on &&
+        !(back is NormalMove && back.to == on);
+  }
+
+  final board = before.play(hit).board;
+  if (line.length > 1 && lostAt(1)) return true;
+  if (on == null ||
+      board.roleAt(on) != Role.pawn ||
+      staticExchange(board, on, before.turn.opposite) <= 0) {
+    return false;
+  }
+  return [for (var i = 3; i < line.length; i += 2) i].any(lostAt);
 }
 
 /// Concepts that speak of the king already, or have a sentence of their
@@ -745,7 +1324,7 @@ Move? _first(List<String> pvUci) =>
 /// priority table's while no weights are fitted.
 List<Concept> rankedConcepts(ConceptInput input, List<Concept> found) {
   if (salienceWeights.isNotEmpty) {
-    return rankConcepts(input, found, salienceWeights);
+    return rankConcepts(input, found, weightsFor(input));
   }
   final frames = frameOrder(input, found);
   int rank(Concept c) {
@@ -1027,11 +1606,60 @@ const _tactics = {
 /// Tactics a line may name only together with their target's square.
 const _named = {..._tactics, ConceptKind.pin, ConceptKind.trappedPiece};
 
+/// Whether the better move really brings about the quiet thing [c] says of it:
+/// a rook reaches a file it was not on, a pawn strikes at pawns that guard one
+/// another, a king comes nearer the center than it was and than the played
+/// move brought it.
+bool _betterIsNew(ConceptInput input, Concept c) {
+  final move = _first(input.betterUci);
+  final object = c.object;
+  if (move is! NormalMove || object == null) return true;
+  final board = input.before.board;
+  switch (c.kind) {
+    case ConceptKind.rookOpenFile:
+      return board.roleAt(move.from) != Role.rook ||
+          move.from.file != object.file;
+    case ConceptKind.pawnChainAttack:
+      final side = board.sideAt(object);
+      if (side == null) return true;
+      final linked = pawnAttacks(
+        side,
+        object,
+      ).union(pawnAttacks(side.opposite, object));
+      return linked.intersect(board.piecesOf(side, Role.pawn)).isNotEmpty;
+    case ConceptKind.kingActivity:
+      if (board.roleAt(move.from) != Role.king) return true;
+      final reached = _fromCenter(move.to);
+      final played = input.played;
+      return reached < _fromCenter(move.from) &&
+          !(played is NormalMove &&
+              played.from == move.from &&
+              _fromCenter(played.to) <= reached);
+    default:
+      return true;
+  }
+}
+
+/// How far [square] is from the four center squares, file and rank counted
+/// apart: d6 is nearer than c6.
+int _fromCenter(Square square) {
+  int off(int i) => i < 3 ? 3 - i : (i > 4 ? i - 4 : 0);
+  return off(square.file) + off(square.rank);
+}
+
 /// The engine-line tests: whether the engine's lines back [c]. A concept
 /// about a piece counts only if the line touches that piece, and a loss is
 /// ALLOWED only if the reply line comes out ahead and the engine's own move
 /// would not lose it too.
 bool passesLineTests(ConceptInput input, Concept c, List<Concept> found) {
+  final slip = readsAsSlip(input);
+  // Seen by comparing the two lines already.
+  if (c.evidence.startsWith(readFromLines)) return true;
+  if (slip && !slipClaimHolds(input, c)) return false;
+  // What a good move lets the opponent attack is no news.
+  if (!slip && c.kind == ConceptKind.gainTempo && c.frame == Frame.allows) {
+    return false;
+  }
   // A piece left en prise is a sacrifice only when the verdict says so:
   // Brilliant, or an offer of a minor piece or more that the engine stands
   // behind (Great, or its own move).
@@ -1041,7 +1669,20 @@ bool passesLineTests(ConceptInput input, Concept c, List<Concept> found) {
       !_soundOffer(input, c)) {
     return false;
   }
-  if (_tactics.contains(c.kind) && !_pays(input, found, c.frame)) {
+  if (c.kind == ConceptKind.sacrifice &&
+      c.frame == Frame.better &&
+      (!_givesUp(input.before, input.betterUci) ||
+          _alreadyAttacked(input, c.object))) {
+    return false;
+  }
+  if (_tactics.contains(c.kind) &&
+      !_pays(input, found, c.frame) &&
+      !(readsAsSlip(input) && slipTacticCashesIn(input, c))) {
+    return false;
+  }
+  // A pawn that is simply taken drives nothing away.
+  if ((c.kind == ConceptKind.pawnKick || c.kind == ConceptKind.gainTempo) &&
+      _hitterIsTaken(input, c.frame)) {
     return false;
   }
   // A tactic is said only about a piece on a square: "fork two pieces" from
@@ -1053,7 +1694,9 @@ bool passesLineTests(ConceptInput input, Concept c, List<Concept> found) {
   // queen taken and won straight back was never hanging.
   if (c.frame == Frame.allows &&
       _lossKinds.contains(c.kind) &&
-      !(input.tags.allowed.winsMaterial || input.tags.allowed.mates)) {
+      !(input.tags.allowed.winsMaterial || input.tags.allowed.mates) &&
+      !_givenAway(input, c) &&
+      !(slip && slipLossCashesIn(input, c))) {
     return false;
   }
   // Free material is free only if the line does not take as much back
@@ -1062,16 +1705,27 @@ bool passesLineTests(ConceptInput input, Concept c, List<Concept> found) {
           c.kind == ConceptKind.winMaterial) &&
       c.object != null &&
       (c.frame == Frame.does || c.frame == Frame.better)) {
-    final (start, move, answer) = c.frame == Frame.does
-        ? (before, input.played.uci, input.replyUci.firstOrNull)
+    final (move, answer, next) = c.frame == Frame.does
+        ? (input.played.uci, input.replyUci.firstOrNull, null)
         : (
-            before,
             input.betterUci.firstOrNull,
             input.betterUci.elementAtOrNull(1),
+            // Unless the taking piece is itself taken there next.
+            lineCapturesOn(
+                  before.play(_first(input.betterUci)!),
+                  input.betterUci.skip(1).toList(),
+                  c.object!,
+                  plies: 3,
+                )
+                ? null
+                : input.betterUci.elementAtOrNull(2),
           );
     if (move != null &&
         answer != null &&
-        _takesBack(start, move, answer, c.object!)) {
+        _takesBack(before, move, answer, c.object!, next: next) &&
+        // A slip's claim has been played out already, both sides' captures
+        // counted.
+        !(slip && c.frame == Frame.better && winsInExchange(input, c))) {
       return false;
     }
   }
@@ -1080,7 +1734,11 @@ bool passesLineTests(ConceptInput input, Concept c, List<Concept> found) {
   if ((c.kind == ConceptKind.captureFree ||
           c.kind == ConceptKind.winMaterial) &&
       c.frame == Frame.does &&
-      (input.opponentBrilliant ||
+      // A pawn won is no answer to what went wrong; a piece won is a fact.
+      (readsAsSlip(input) &&
+              c.object != null &&
+              before.board.roleAt(c.object!) == Role.pawn ||
+          input.opponentBrilliant ||
           input.tags.allowed.winsMaterial ||
           input.tags.allowed.mates ||
           _winsBack(input))) {
@@ -1090,16 +1748,98 @@ bool passesLineTests(ConceptInput input, Concept c, List<Concept> found) {
   // too says nothing about the difference.
   if (c.frame == Frame.better &&
       _takingKinds.contains(c.kind) &&
-      c.object != null &&
-      c.object == capturedSquare(before, input.played)) {
+      _tookItToo(input, c)) {
     return false;
   }
   // Nor does "creating a passed pawn on f5" when the played move made the
   // same passed pawn, or "moving the queen to safety" when the played move
   // saved that queen too.
   if (c.frame == Frame.better &&
-      (_playedDoesToo(c, found) || _savedToo(input, c, found))) {
+      (_playedDoesToo(c, found) &&
+              !_offeredByAnother(input, c) &&
+              !(slip && _takesPasser(input, c)) ||
+          _savedToo(input, c, found))) {
     return false;
+  }
+  // "Better was Qa4, attacking the pawn on c6" is a reason only if the line
+  // shows the attack mattered, and never for a capture: what it takes is.
+  if (c.kind == ConceptKind.attackPiece &&
+      c.frame == Frame.better &&
+      (!_aboutTheMove(c) ||
+          !_answered(input, c) ||
+          capturedSquare(before, _first(input.betterUci)!) != null)) {
+    return false;
+  }
+  // In check, the played move got out of it too, or it was not legal; and
+  // that it did is no reason for a slip.
+  if (c.kind == ConceptKind.escapeCheck &&
+      (c.frame == Frame.better ||
+          c.frame == Frame.does && readsAsSlip(input))) {
+    return false;
+  }
+  // A passed pawn the better move takes is taken, not stopped, unless it was
+  // about to queen.
+  if (c.kind == ConceptKind.stopPassedPawn &&
+      c.frame == Frame.better &&
+      !(slip && _aboutToQueen(input, c.object)) &&
+      c.object != null &&
+      c.object == capturedSquare(before, _first(input.betterUci)!)) {
+    return false;
+  }
+  // Leaving a piece attacked is no merit of the better move.
+  if (c.kind == ConceptKind.ignoredThreat && c.frame == Frame.better) {
+    return false;
+  }
+  // A piece the better move takes is not one it attacks or whose defender
+  // it chases ("Qxf3, attacking the pinned queen on f3").
+  if (c.frame == Frame.better &&
+      (c.kind == ConceptKind.exploitPin ||
+          c.kind == ConceptKind.removeDefender) &&
+      !c.evidence.contains('the defender') &&
+      c.object != null &&
+      c.object == capturedSquare(before, _first(input.betterUci)!)) {
+    return false;
+  }
+  if (c.frame == Frame.better && !_betterIsNew(input, c)) return false;
+  // A mate threatened by the better move is news only where neither the
+  // position nor the played move threatened one.
+  if (c.kind == ConceptKind.mateThreat &&
+      c.frame == Frame.better &&
+      (mateInOneUci(before) != null ||
+          found.any(
+            (d) =>
+                d.frame == Frame.threatens && d.kind == ConceptKind.mateThreat,
+          ))) {
+    return false;
+  }
+  // Nothing is forked by a piece the next move takes, unless what it forked
+  // falls straight after (Nc7 Qxc7, Bxe8).
+  if (c.kind == ConceptKind.fork &&
+      _aboutTheMove(c) &&
+      (c.frame == Frame.better || c.frame == Frame.allows)) {
+    final (start, line) = c.frame == Frame.better
+        ? (before, input.betterUci)
+        : (after, input.replyUci);
+    final fork = _first(line);
+    final answer = line.length < 2 ? null : Move.parse(line[1]);
+    if (fork != null &&
+        answer is NormalMove &&
+        answer.to == landingSquare(start, fork)) {
+      final next = line.length < 3 ? null : Move.parse(line[2]);
+      final forked = c.roles?.targets ?? const <PlacedPiece>[];
+      final pieces = forked.where((t) => t.role != Role.pawn);
+      // A pawn that falls on the way is not what the fork was for.
+      final targets = [
+        for (final t in pieces.isEmpty ? forked : pieces) t.square,
+        if (forked.isEmpty) c.object,
+      ];
+      // Or a forked piece took it, and is taken in turn.
+      final falls =
+          next is NormalMove &&
+          (targets.contains(next.to) ||
+              next.to == answer.to && targets.contains(answer.from));
+      if (!falls) return false;
+    }
   }
   // No outpost for a piece the reply takes at once.
   if (c.kind == ConceptKind.outpost &&
@@ -1118,9 +1858,15 @@ bool passesLineTests(ConceptInput input, Concept c, List<Concept> found) {
     if (!lineCapturesOn(start, line, object)) return false;
   }
   if (object == null) return true;
+  // Shown by the line already: a pawn that queens or a tactic a few moves in,
+  // and pawns left worse (or free) by an exchange the line opens with.
+  final shown =
+      c.kind == ConceptKind.promotion ||
+      c.evidence.contains('later in the line') ||
+      _exchangeLeaves(input, c);
   switch (c.frame) {
     case Frame.allows:
-      if (!lineTouches(after, input.replyUci, object)) return false;
+      if (!shown && !lineTouches(after, input.replyUci, object)) return false;
       // A piece the engine leaves alone for a quiet move was not hanging,
       // whatever the exchange count says: taking it may lose (…Nxh4??
       // Qh7#), and what the engine played instead is the point.
@@ -1137,7 +1883,8 @@ bool passesLineTests(ConceptInput input, Concept c, List<Concept> found) {
       return true;
     case Frame.better:
       // Ignoring a threat is the line NOT dealing with that piece.
-      return c.kind == ConceptKind.ignoredThreat ||
+      return shown ||
+          c.kind == ConceptKind.ignoredThreat ||
           lineTouches(before, input.betterUci, object);
     case Frame.does || Frame.threatens:
       return true;
@@ -1152,11 +1899,68 @@ bool _playedDoesToo(Concept c, List<Concept> found) =>
       (d) => d.frame == Frame.does && d.kind == c.kind && d.object == c.object,
     );
 
+/// Whether the better move takes the passed pawn [c] is about, where the
+/// played move only guards its path.
+bool _takesPasser(ConceptInput input, Concept c) =>
+    c.kind == ConceptKind.stopPassedPawn &&
+    c.object != null &&
+    c.object == capturedSquare(input.before, _first(input.betterUci)!) &&
+    c.object != capturedSquare(input.before, input.played);
+
+/// Whether an enemy pawn on [square] is two steps from queening or nearer.
+bool _aboutToQueen(ConceptInput input, Square? square) {
+  if (square == null) return false;
+  final pawn = input.before.board.pieceAt(square);
+  if (pawn == null || pawn.role != Role.pawn) return false;
+  if (pawn.color == input.before.turn) return false;
+  return pawn.color == Side.white ? square.rank >= 5 : square.rank <= 2;
+}
+
+/// Whether what [c] credits the better move with taking, the played move took
+/// too. Material with no one piece to name counts as what the move itself
+/// takes, unless the played move then loses it again.
+bool _tookItToo(ConceptInput input, Concept c) {
+  final taken = capturedSquare(input.before, input.played);
+  if (taken == null) return false;
+  if (c.object != null) return c.object == taken;
+  if (capturedSquare(input.before, _first(input.betterUci)!) != taken) {
+    return false;
+  }
+  final (theirs, mine) = _replyCaptures(input, plies: 6);
+  return theirs - mine < valueOf(input.before.board.roleAt(taken)!);
+}
+
+/// Whether [c] is about the pawns an exchange leaves behind: the line takes,
+/// is taken back on the same square, and that is what doubled or freed them.
+bool _exchangeLeaves(ConceptInput input, Concept c) {
+  if (c.kind != ConceptKind.doubledPawns && c.kind != ConceptKind.passedPawn) {
+    return false;
+  }
+  final (start, line) = c.frame == Frame.better
+      ? (input.before, input.betterUci)
+      : (input.before.play(input.played), input.replyUci);
+  final take = _first(line);
+  final back = _first(line.skip(1).toList());
+  return take is NormalMove &&
+      back is NormalMove &&
+      take.to == back.to &&
+      capturedSquare(start, take) != null;
+}
+
+/// Whether [c] is a trade the better move offers with another piece than the
+/// played one: the bishop's trade, not the knight's.
+bool _offeredByAnother(ConceptInput input, Concept c) {
+  final better = _first(input.betterUci);
+  return c.kind == ConceptKind.evenTrade &&
+      better is NormalMove &&
+      better.from != _from(input.played);
+}
+
 /// Whether [c] saves a piece (moves it to safety, or parries the threat to
 /// it) that the played move took out of danger too: it moved that piece to
 /// safety itself, or took a piece that was attacking it.
 bool _savedToo(ConceptInput input, Concept c, List<Concept> found) {
-  final better = Move.parse(input.betterUci.firstOrNull ?? '');
+  final better = _first(input.betterUci);
   final played = input.played;
   if (better is! NormalMove || played is! NormalMove) return false;
   final Square saved;
@@ -1193,14 +1997,14 @@ bool _winsBack(ConceptInput input) {
 }
 
 /// What the opponent and the mover capture, in pawns, in the reply line's
-/// first four plies: an even number, so the mover's answer is counted too.
-(int, int) _replyCaptures(ConceptInput input) {
+/// first [plies]: an even number, so the mover's answer is counted too.
+(int, int) _replyCaptures(ConceptInput input, {int plies = 4}) {
   final after = input.before.play(input.played);
   final mover = input.before.turn;
   int sum(List<Role> roles) => roles.fold(0, (t, r) => t + valueOf(r));
   return (
-    sum(lineCaptures(after, input.replyUci, mover.opposite, plies: 4)),
-    sum(lineCaptures(after, input.replyUci, mover, plies: 4)),
+    sum(lineCaptures(after, input.replyUci, mover.opposite, plies: plies)),
+    sum(lineCaptures(after, input.replyUci, mover, plies: plies)),
   );
 }
 
@@ -1266,6 +2070,32 @@ bool _tradedBack(Position start, List<String> pvUci, Square square, int value) {
   return victim != null && valueOf(victim) == value;
 }
 
+/// Whether the piece on [square] was attacked before the better move, which
+/// leaves it there: lost already, not offered.
+bool _alreadyAttacked(ConceptInput input, Square? square) {
+  final before = input.before;
+  return square != null &&
+      before.board.sideAt(square) == before.turn &&
+      _from(_first(input.betterUci)!) != square &&
+      before.board.attacksTo(square, before.turn.opposite).isNotEmpty;
+}
+
+/// Whether the side to move in [start] is down a minor piece's worth or so
+/// once its first move in [pvUci] has been answered and followed up. Ne4,
+/// answered by Bxe4 dxe4, is a trade, not a sacrifice.
+bool _givesUp(Position start, List<String> pvUci) {
+  var position = start;
+  for (final uci in pvUci.take(3)) {
+    final move = Move.parse(uci);
+    if (move == null || !position.isLegal(move)) return false;
+    position = position.play(move);
+  }
+  final side = start.turn;
+  int lead(Position p) =>
+      side == Side.white ? materialBalance(p.board) : -materialBalance(p.board);
+  return lead(start) - lead(position) >= 2;
+}
+
 /// Whether the line read in [frame] wins material or mates.
 bool _pays(ConceptInput input, List<Concept> found, Frame frame) {
   final reading = switch (frame) {
@@ -1306,7 +2136,12 @@ bool lineTouches(
   for (final uci in pvUci.take(plies)) {
     final move = Move.parse(uci);
     if (move is! NormalMove || !position.isLegal(move)) return false;
-    if (move.from == square || move.to == square) return true;
+    // Castling is written as king takes rook; the king lands elsewhere.
+    if (move.from == square ||
+        move.to == square ||
+        landingSquare(position, move) == square) {
+      return true;
+    }
     position = position.play(move);
     final piece = position.board.pieceAt(move.to);
     if (piece != null &&
@@ -1351,15 +2186,22 @@ bool _takenOutright(
   var position = start;
   final owner = start.board.sideAt(square);
   if (owner == null) return false;
-  for (final uci in pvUci.take(plies)) {
+  var waited = false;
+  for (final (i, uci) in pvUci.take(plies).indexed) {
     final move = Move.parse(uci);
     if (move is! NormalMove || !position.isLegal(move)) return false;
     if (move.from == square) return false;
     final next = position.play(move);
     if (position.turn != owner) {
-      if (move.to == square) return true;
+      if (move.to == square) {
+        // After a pause, only where nothing takes back: that was guarded.
+        final back = _first(pvUci.skip(i + 1).toList());
+        return !waited || back is! NormalMove || back.to != square;
+      }
+      // A check has to be answered before anything is taken.
       final forcing = next.isCheck || capturedSquare(position, move) != null;
-      if (!forcing) return false;
+      if (!forcing && !position.isCheck) return false;
+      waited = waited || !forcing;
     }
     position = next;
   }
@@ -1407,13 +2249,15 @@ List<Role> lineCaptures(
 }
 
 /// Whether [answerUci], the reply to [moveUci] played in [start], captures
-/// at least as much as the piece [moveUci] took on [taken].
+/// at least as much as the piece [moveUci] took on [taken], less what
+/// [next] takes back on the same square (Rxf2, Rxd8+ Bxd8: the pawn is free).
 bool _takesBack(
   Position start,
   String moveUci,
   String answerUci,
-  Square taken,
-) {
+  Square taken, {
+  String? next,
+}) {
   final move = Move.parse(moveUci);
   if (move == null || !start.isLegal(move)) return false;
   final victim = start.board.pieceAt(taken);
@@ -1422,5 +2266,11 @@ bool _takesBack(
   final answer = Move.parse(answerUci);
   if (answer is! NormalMove || !after.isLegal(answer)) return false;
   final back = after.board.pieceAt(answer.to);
-  return back != null && valueOf(back.role) >= valueOf(victim.role);
+  // Castling is written as the king taking its own rook.
+  if (back == null || back.color == after.turn) return false;
+  final again = next == null ? null : Move.parse(next);
+  final returned = again is NormalMove && again.to == answer.to
+      ? valueOf(after.play(answer).board.roleAt(answer.to)!)
+      : 0;
+  return valueOf(back.role) - returned >= valueOf(victim.role);
 }
